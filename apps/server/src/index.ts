@@ -4,7 +4,9 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { getSettings, PAIRS, REPO_ROOT, saveSettings, TICKET_HINT, type RunInput, type Settings } from './prompts.ts'
+import { REPO_ROOT, type RunInput } from './prompts.ts'
+import { DEFAULT_HOST_URL, deleteProfile, getProfile, getSettings, PAIRS, saveProfile, setDefaultProfile, TICKET_HINT, type Profile } from './settings.ts'
+import { hostAuth, hostLogin, installTool, packageManager, toolStatus, trackerAccess } from './tools.ts'
 import { bus, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
 
 const PORT = Number(process.env.VALET_PORT ?? 4317)
@@ -24,14 +26,67 @@ app.use('/api/*', async (c, next) => {
 
 app.get('/api/runs', (c) => c.json(listRuns()))
 
-app.get('/api/platforms', (c) => c.json({ pairs: PAIRS, ticketHint: TICKET_HINT, settings: getSettings() }))
+// --- Setup: tools and platform pairs -------------------------------------
 
-app.put('/api/settings', async (c) => {
+const fail = (c: any, err: unknown, code = 400) => c.json({ error: (err as Error).message }, code)
+
+app.get('/api/setup', async (c) => {
+  const settings = getSettings()
+  return c.json({
+    pairs: PAIRS,
+    ticketHint: TICKET_HINT,
+    defaultHostUrl: DEFAULT_HOST_URL,
+    settings,
+    packageManager: await packageManager(),
+    tools: await toolStatus(settings.profiles),
+  })
+})
+
+app.post('/api/tools/:id/install', async (c) => c.json(await installTool(c.req.param('id'))))
+
+app.post('/api/profiles', async (c) => {
   try {
-    return c.json(saveSettings((await c.req.json()) as Settings))
+    const body = (await c.req.json()) as Partial<Profile>
+    return c.json(saveProfile({ ...body, id: undefined }), 201)
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 400)
+    return fail(c, err)
   }
+})
+
+app.put('/api/profiles/:id', async (c) => {
+  try {
+    const body = (await c.req.json()) as Partial<Profile>
+    return c.json(saveProfile({ ...body, id: c.req.param('id') }))
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.delete('/api/profiles/:id', (c) => c.json(deleteProfile(c.req.param('id'))))
+
+app.put('/api/profiles/:id/default', (c) => {
+  try {
+    return c.json(setDefaultProfile(c.req.param('id')))
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.get('/api/profiles/:id/access', async (c) => {
+  const p = getProfile(c.req.param('id'))
+  if (!p || p.id !== c.req.param('id')) return c.json({ error: 'Not found' }, 404)
+  const host = await hostAuth(p.host, p.hostUrl)
+  const tracker = await trackerAccess(p.tracker, host, c.req.query('fresh') === '1')
+  return c.json({ host, tracker })
+})
+
+// The token goes straight to the CLI's own credential store on stdin; valet never saves or logs it.
+app.post('/api/profiles/:id/login', async (c) => {
+  const p = getProfile(c.req.param('id'))
+  if (!p || p.id !== c.req.param('id')) return c.json({ error: 'Not found' }, 404)
+  const { token } = (await c.req.json().catch(() => ({}))) as { token?: string }
+  if (!token?.trim()) return c.json({ error: 'Paste a personal access token.' }, 400)
+  return c.json(await hostLogin(p.host, p.hostUrl, token))
 })
 
 app.get('/api/runs/:id', (c) => {

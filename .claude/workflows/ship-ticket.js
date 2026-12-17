@@ -67,6 +67,13 @@ const HOST_INFO = {
   },
 }[HOST]
 const CR = HOST_INFO.crShort
+// Optional instance URLs from the valet platform pair (self-hosted GitLab/GitHub, the Jira site).
+const HOST_URL = input.hostUrl || ''
+const TRACKER_URL = input.trackerUrl || ''
+const instanceNote = [
+  HOST_URL ? `${HOST_INFO.name} instance: ${HOST_URL} (pass --hostname ${HOST_URL.replace(/^https?:\/\//, '')} to ${HOST_INFO.cli} if it is not the remote's host).` : '',
+  TRACKER_URL ? `${TRACKER === 'jira' ? 'Jira site' : 'Tracker'}: ${TRACKER_URL}.` : '',
+].filter(Boolean).join(' ')
 
 const TRACKER_INFO = {
   linear: {
@@ -127,7 +134,7 @@ const PP_RULES = `Peter Park rules you MUST follow:
 - End each commit message with the Co-Authored-By: Claude trailer from your session attribution guidance.
 - Plan and validate only. Never change an environment: no terraform/tofu apply, destroy or import, no helm install/upgrade/uninstall, no kubectl apply/create/delete/patch/edit/scale/rollout, no writes to staging or production AWS, databases or queues. Read-only commands and terraform plan/validate are fine.
 - Branch off the default branch, worktree/branch named "${TICKET_SLUG}-<short-slug>".
-- Ticketing system: ${TRACKER_INFO.name}. Git host: ${HOST_INFO.name} (use the ${HOST_INFO.cli} CLI; call it a ${HOST_INFO.cr}, "${CR}").
+- Ticketing system: ${TRACKER_INFO.name}. Git host: ${HOST_INFO.name} (use the ${HOST_INFO.cli} CLI; call it a ${HOST_INFO.cr}, "${CR}").${instanceNote ? ' ' + instanceNote : ''}
 - No em-dashes in any human-facing text. Write finished output, not requests for input.
 - Anything customer-facing or any parker data (name, plate, contact, payment) is out of scope for autonomous change; flag it for a human instead.`
 

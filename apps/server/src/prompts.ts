@@ -1,62 +1,13 @@
-import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { getProfile, pairLabel, REPO_ROOT, TICKET_HINT, TICKET_RES } from './settings.ts'
 
-export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+export { REPO_ROOT }
 const WORKFLOWS = path.join(REPO_ROOT, '.claude/workflows')
 const DEFAULT_CWD = path.join(homedir(), 'Workspace')
 
 export type RunKind = 'review' | 'ship' | 'task'
-export type Tracker = 'linear' | 'jira' | 'github' | 'gitlab'
-export type Host = 'gitlab' | 'github'
-
-// A ticketing system always comes paired with a git host.
-export const PAIRS: { id: string; tracker: Tracker; host: Host; label: string }[] = [
-  { id: 'linear+gitlab', tracker: 'linear', host: 'gitlab', label: 'Linear + GitLab' },
-  { id: 'linear+github', tracker: 'linear', host: 'github', label: 'Linear + GitHub' },
-  { id: 'github+github', tracker: 'github', host: 'github', label: 'GitHub Issues + GitHub' },
-  { id: 'gitlab+gitlab', tracker: 'gitlab', host: 'gitlab', label: 'GitLab Issues + GitLab' },
-  { id: 'jira+gitlab', tracker: 'jira', host: 'gitlab', label: 'Jira + GitLab' },
-  { id: 'jira+github', tracker: 'jira', host: 'github', label: 'Jira + GitHub' },
-]
-
-export const TICKET_HINT: Record<Tracker, string> = {
-  linear: 'IN-1234',
-  jira: 'PROJ-123',
-  github: '#42, owner/repo#42 or issue URL',
-  gitlab: '#42, group/project#42 or issue URL',
-}
-
-const TICKET_RES: Record<Tracker, RegExp> = {
-  linear: /^[A-Z][A-Z0-9]{1,9}-\d+$/,
-  jira: /^[A-Z][A-Z0-9]{1,9}-\d+$/,
-  github: /^#?\d+$|^[\w.-]+\/[\w.-]+#\d+$|^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/,
-  gitlab: /^#?\d+$|^([\w.-]+\/)+[\w.-]+#\d+$|^https:\/\/gitlab\.com\/.+\/-\/(issues|work_items)\/\d+$/,
-}
-
-const SETTINGS_FILE = path.join(REPO_ROOT, 'data/settings.json')
-
-export interface Settings {
-  pair: string
-}
-
-export function getSettings(): Settings {
-  try {
-    const s = JSON.parse(readFileSync(SETTINGS_FILE, 'utf8')) as Settings
-    if (PAIRS.some((p) => p.id === s.pair)) return s
-  } catch {
-    /* no settings yet */
-  }
-  return { pair: PAIRS[0].id }
-}
-
-export function saveSettings(s: Settings): Settings {
-  if (!PAIRS.some((p) => p.id === s.pair)) throw new Error(`Unknown platform pair: ${s.pair}`)
-  mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true })
-  writeFileSync(SETTINGS_FILE, JSON.stringify({ pair: s.pair }, null, 2))
-  return { pair: s.pair }
-}
 
 export interface RunInput {
   kind: RunKind
@@ -64,7 +15,7 @@ export interface RunInput {
   profiles?: string
   post?: boolean
   ticket?: string
-  pair?: string
+  profile?: string
   dryRun?: boolean
   repo?: string
   task?: string
@@ -77,7 +28,7 @@ export interface PreparedRun {
 }
 
 // peter-park/<group>/<repo>!123 or a full GitLab MR URL
-const MR_RE = /^([\w.-]+\/)+[\w.-]+!\d+$|^https:\/\/gitlab\.com\/.+\/-\/merge_requests\/\d+/
+const MR_RE = /^([\w.-]+\/)+[\w.-]+!\d+$|^https:\/\/[\w.-]+\/.+\/-\/merge_requests\/\d+/
 
 function checkRepo(repo: string | undefined, required: boolean): string | undefined {
   if (!repo) {
@@ -118,26 +69,28 @@ export function prepare(input: RunInput): PreparedRun {
       }
     }
     case 'ship': {
-      const pair = PAIRS.find((p) => p.id === (input.pair || getSettings().pair))
-      if (!pair) throw new Error(`Unknown platform pair: ${input.pair}`)
+      const profile = getProfile(input.profile)
+      if (!profile) throw new Error('Set up a ticketing + git platform pair first (Setup > Platforms).')
+      const label = pairLabel(profile)
       let ticket = input.ticket?.trim() ?? ''
-      if (pair.tracker === 'linear' || pair.tracker === 'jira') ticket = ticket.toUpperCase()
-      if (!ticket || !TICKET_RES[pair.tracker].test(ticket)) {
-        throw new Error(`For ${pair.label}, the ticket must look like ${TICKET_HINT[pair.tracker]}.`)
+      if (profile.tracker === 'linear' || profile.tracker === 'jira') ticket = ticket.toUpperCase()
+      if (!ticket || !TICKET_RES[profile.tracker].test(ticket)) {
+        throw new Error(`For ${label}, the ticket must look like ${TICKET_HINT[profile.tracker]}.`)
       }
-      const repo = checkRepo(input.repo?.trim(), true)!
-      const args: Record<string, unknown> = { ticket, repo, tracker: pair.tracker, host: pair.host }
+      const repo = checkRepo(input.repo?.trim() || profile.repoRoot, true)!
+      const args: Record<string, unknown> = { ticket, repo, tracker: profile.tracker, host: profile.host, hostUrl: profile.hostUrl }
+      if (profile.trackerUrl) args.trackerUrl = profile.trackerUrl
       if (input.dryRun) args.dryRun = true
       return {
-        title: `Ship ${ticket} · ${pair.label}${input.dryRun ? ' (dry run)' : ''}`,
+        title: `Ship ${ticket} · ${profile.name}${input.dryRun ? ' (dry run)' : ''}`,
         cwd: repo,
-        prompt: workflowPrompt('ship-ticket', args, `Then reply with the draft ${pair.host === 'github' ? 'PR' : 'MR'} link (if any) and what is still open.`),
+        prompt: workflowPrompt('ship-ticket', args, `Then reply with the draft ${profile.host === 'github' ? 'PR' : 'MR'} link (if any) and what is still open.`),
       }
     }
     case 'task': {
       const task = input.task?.trim()
       if (!task) throw new Error('Describe the task.')
-      const repo = checkRepo(input.repo?.trim(), true)!
+      const repo = checkRepo(input.repo?.trim() || getProfile(input.profile)?.repoRoot, true)!
       return {
         title: task.length > 60 ? `${task.slice(0, 57)}...` : task,
         cwd: repo,

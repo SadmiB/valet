@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "pnpm -r --parallel dev",
     "build": "pnpm -r build",
-    "start": "pnpm --filter web build && pnpm --filter server start",
-    "typecheck": "pnpm -r typecheck"
+    "start": "pnpm --filter server setup && pnpm --filter web build && pnpm --filter server start",
+    "typecheck": "pnpm -r typecheck",
+    "setup": "pnpm --filter server setup"
   }
 }
