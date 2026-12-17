@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { Host, Profile, Tracker } from './settings.ts'
+import type { Host, Tracker } from './settings.ts'
 
 const run = promisify(execFile)
 
@@ -72,16 +72,11 @@ export async function packageManager(): Promise<PackageManager> {
   return (pmCache = 'none')
 }
 
-/** Tools a set of profiles needs: git and Claude always, plus the CLIs of their platforms. */
-export function neededTools(profiles: Pick<Profile, 'tracker' | 'host'>[]): Set<ToolId> {
-  const need = new Set<ToolId>(['git', 'claude'])
-  for (const p of profiles) {
-    const platforms: (Tracker | Host)[] = [p.tracker, p.host]
-    if (platforms.includes('gitlab')) need.add('glab').add('jq')
-    if (platforms.includes('github')) need.add('gh')
-  }
-  return need
-}
+/**
+ * git and Claude are required. The platform CLIs (glab, gh, jq) are recommended: which one a
+ * run uses depends on the repo it lands in, and Claude can fall back to an MCP connector.
+ */
+export const REQUIRED_TOOLS = new Set<ToolId>(['git', 'claude'])
 
 export interface ToolStatus {
   id: ToolId
@@ -106,8 +101,8 @@ function display(cmd: { argv?: string[]; shell?: string; needsSudo: boolean }): 
   return cmd.shell ?? `${cmd.needsSudo ? 'sudo ' : ''}${cmd.argv!.join(' ')}`
 }
 
-export async function toolStatus(profiles: Pick<Profile, 'tracker' | 'host'>[]): Promise<ToolStatus[]> {
-  const need = neededTools(profiles)
+export async function toolStatus(): Promise<ToolStatus[]> {
+  const need = REQUIRED_TOOLS
   return Promise.all(
     TOOLS.map(async (def) => {
       let version: string | undefined

@@ -3,30 +3,23 @@
 // for a password, which the browser UI cannot do.
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
-import { getSettings, pairLabel } from './settings.ts'
 import { installCommand, packageManager, toolStatus, TOOLS } from './tools.ts'
 
-const c = { green: '\x1b[32m', red: '\x1b[31m', dim: '\x1b[2m', bold: '\x1b[1m', off: '\x1b[0m' }
+const c = { green: '\x1b[32m', red: '\x1b[31m', yellow: '\x1b[33m', dim: '\x1b[2m', bold: '\x1b[1m', off: '\x1b[0m' }
 const interactive = process.stdin.isTTY && !process.argv.includes('--check')
 
-const settings = getSettings()
-// No pairs yet: offer every tool, since we don't know the platforms.
-const forAll = settings.profiles.length === 0
-const tools = await toolStatus(settings.profiles)
+const tools = await toolStatus()
 const pm = await packageManager()
 
 console.log(`\n${c.bold}valet setup${c.off}  ${c.dim}package manager: ${pm}${c.off}`)
-console.log(
-  forAll
-    ? `${c.dim}No platform pairs yet: checking every tool. Add pairs in the app under Setup.${c.off}`
-    : `${c.dim}Pairs: ${settings.profiles.map((p) => `${p.name} (${pairLabel(p)})`).join(', ')}${c.off}`,
-)
 for (const t of tools) {
-  const mark = t.installed ? `${c.green}✓${c.off}` : t.needed || forAll ? `${c.red}✗${c.off}` : `${c.dim}-${c.off}`
-  console.log(`  ${mark} ${t.name.padEnd(20)} ${c.dim}${t.installed ? t.version : t.needed || forAll ? 'missing' : 'not needed for your pairs'}${c.off}`)
+  const mark = t.installed ? `${c.green}✓${c.off}` : t.needed ? `${c.red}✗${c.off}` : `${c.yellow}○${c.off}`
+  console.log(`  ${mark} ${t.name.padEnd(20)} ${c.dim}${t.installed ? t.version : t.needed ? 'missing (required)' : 'missing (recommended)'}${c.off}`)
 }
 
-const missing = tools.filter((t) => !t.installed && (t.needed || forAll))
+// Offer every missing tool: the platform CLIs are only recommended, but runs on a
+// GitLab or GitHub repo work best with them.
+const missing = tools.filter((t) => !t.installed)
 if (!missing.length) {
   console.log(`${c.green}All tools present.${c.off}\n`)
   process.exit(0)

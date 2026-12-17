@@ -5,9 +5,13 @@ import { streamSSE } from 'hono/streaming'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { REPO_ROOT, type RunInput } from './prompts.ts'
-import { DEFAULT_HOST_URL, deleteProfile, getProfile, getSettings, PAIRS, saveProfile, setDefaultProfile, TICKET_HINT, type Profile } from './settings.ts'
+import { DEFAULT_HOST_URL, TICKET_HINT } from './settings.ts'
 import { hostAuth, hostLogin, installTool, packageManager, toolStatus, trackerAccess } from './tools.ts'
-import { bus, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
+import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
+import { cancelPlan, clearChat, listChat, PlanError, postMessage, startPlan } from './chat.ts'
+import type { PlanItem } from './classify.ts'
+import { listRepos } from './repos.ts'
+import { dismiss, forReal, history, listInbox, reply, restore, stop } from './inbox.ts'
 
 const PORT = Number(process.env.VALET_PORT ?? 4317)
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1)(:\d+)?$/
@@ -26,67 +30,88 @@ app.use('/api/*', async (c, next) => {
 
 app.get('/api/runs', (c) => c.json(listRuns()))
 
-// --- Setup: tools and platform pairs -------------------------------------
+// --- Setup: tools and access ----------------------------------------------
+// No platform configuration: Claude picks the tracker, repo and git host per ticket.
+// Setup only shows whether each platform is reachable, so a missing login shows up before a run.
 
 const fail = (c: any, err: unknown, code = 400) => c.json({ error: (err as Error).message }, code)
 
-app.get('/api/setup', async (c) => {
-  const settings = getSettings()
-  return c.json({
-    pairs: PAIRS,
-    ticketHint: TICKET_HINT,
-    defaultHostUrl: DEFAULT_HOST_URL,
-    settings,
-    packageManager: await packageManager(),
-    tools: await toolStatus(settings.profiles),
-  })
-})
+app.get('/api/setup', async (c) =>
+  c.json({ ticketHint: TICKET_HINT, packageManager: await packageManager(), tools: await toolStatus() }),
+)
 
 app.post('/api/tools/:id/install', async (c) => c.json(await installTool(c.req.param('id'))))
 
-app.post('/api/profiles', async (c) => {
-  try {
-    const body = (await c.req.json()) as Partial<Profile>
-    return c.json(saveProfile({ ...body, id: undefined }), 201)
-  } catch (err) {
-    return fail(c, err)
-  }
-})
-
-app.put('/api/profiles/:id', async (c) => {
-  try {
-    const body = (await c.req.json()) as Partial<Profile>
-    return c.json(saveProfile({ ...body, id: c.req.param('id') }))
-  } catch (err) {
-    return fail(c, err)
-  }
-})
-
-app.delete('/api/profiles/:id', (c) => c.json(deleteProfile(c.req.param('id'))))
-
-app.put('/api/profiles/:id/default', (c) => {
-  try {
-    return c.json(setDefaultProfile(c.req.param('id')))
-  } catch (err) {
-    return fail(c, err)
-  }
-})
-
-app.get('/api/profiles/:id/access', async (c) => {
-  const p = getProfile(c.req.param('id'))
-  if (!p || p.id !== c.req.param('id')) return c.json({ error: 'Not found' }, 404)
-  const host = await hostAuth(p.host, p.hostUrl)
-  const tracker = await trackerAccess(p.tracker, host, c.req.query('fresh') === '1')
-  return c.json({ host, tracker })
+app.get('/api/access', async (c) => {
+  const fresh = c.req.query('fresh') === '1'
+  const [gitlab, github] = await Promise.all([hostAuth('gitlab', DEFAULT_HOST_URL.gitlab), hostAuth('github', DEFAULT_HOST_URL.github)])
+  const [linear, jira] = await Promise.all([trackerAccess('linear', gitlab, fresh), trackerAccess('jira', gitlab, fresh)])
+  return c.json({ gitlab, github, linear, jira })
 })
 
 // The token goes straight to the CLI's own credential store on stdin; valet never saves or logs it.
-app.post('/api/profiles/:id/login', async (c) => {
-  const p = getProfile(c.req.param('id'))
-  if (!p || p.id !== c.req.param('id')) return c.json({ error: 'Not found' }, 404)
+app.post('/api/access/:host/login', async (c) => {
+  const host = c.req.param('host')
+  if (host !== 'gitlab' && host !== 'github') return c.json({ error: 'Unknown host' }, 404)
   const { token } = (await c.req.json().catch(() => ({}))) as { token?: string }
   if (!token?.trim()) return c.json({ error: 'Paste a personal access token.' }, 400)
-  return c.json(await hostLogin(p.host, p.hostUrl, token))
+  return c.json(await hostLogin(host, DEFAULT_HOST_URL[host], token))
+})
+
+// --- Inbox: every Claude session and valet run, sorted by who needs you ------
+
+app.get('/api/inbox', async (c) => c.json(await listInbox()))
+
+app.post('/api/inbox/dismiss', async (c) => {
+  const { entries } = (await c.req.json().catch(() => ({}))) as { entries?: { key: string; sig: string }[] }
+  if (!Array.isArray(entries)) return c.json({ error: 'entries is required' }, 400)
+  dismiss(entries)
+  return c.json(await listInbox())
+})
+
+app.get('/api/inbox/history', async (c) => {
+  try {
+    return c.json(await history(c.req.query('key') ?? ''))
+  } catch (err) {
+    return fail(c, err, 404)
+  }
+})
+
+// Actions on a session. Each one is something you clicked: valet never acts on a session by itself.
+app.post('/api/inbox/reply', async (c) => {
+  try {
+    const { key, message } = (await c.req.json()) as { key?: string; message?: string }
+    await reply(key ?? '', message ?? '')
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/stop', async (c) => {
+  try {
+    const { key } = (await c.req.json()) as { key?: string }
+    await stop(key ?? '')
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/for-real', async (c) => {
+  try {
+    const { key } = (await c.req.json()) as { key?: string }
+    return c.json({ id: await forReal(key ?? '') }, 201)
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/restore', async (c) => {
+  const { key } = (await c.req.json().catch(() => ({}))) as { key?: string }
+  if (typeof key !== 'string') return c.json({ error: 'key is required' }, 400)
+  restore(key)
+  return c.json(await listInbox())
 })
 
 app.get('/api/runs/:id', (c) => {
@@ -104,6 +129,51 @@ app.post('/api/runs', async (c) => {
   }
 })
 
+// --- Chat: message -> plan -> runs ----------------------------------------
+
+app.get('/api/chat', (c) => c.json(listChat()))
+
+app.get('/api/repos', (c) => c.json(listRepos()))
+
+app.post('/api/chat', async (c) => {
+  try {
+    const { text } = (await c.req.json()) as { text?: string }
+    return c.json(postMessage(text ?? ''), 201)
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/chat/:id/start', async (c) => {
+  try {
+    const { items } = (await c.req.json()) as { items?: PlanItem[] }
+    return c.json(startPlan(c.req.param('id'), items ?? []))
+  } catch (err) {
+    if (err instanceof PlanError) return c.json({ error: err.message, itemErrors: err.errors }, 400)
+    return fail(c, err)
+  }
+})
+
+app.post('/api/chat/:id/cancel', (c) => {
+  try {
+    return c.json(cancelPlan(c.req.param('id')))
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.delete('/api/chat', (c) => (clearChat(), c.json({ ok: true })))
+
+app.post('/api/runs/:id/continue', async (c) => {
+  try {
+    const { message } = (await c.req.json()) as { message?: string }
+    const run = continueRun(c.req.param('id'), message ?? '')
+    return c.json({ id: run.id })
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
 app.post('/api/runs/:id/stop', (c) =>
   stopRun(c.req.param('id')) ? c.json({ ok: true }) : c.json({ error: 'Not running' }, 409),
 )
@@ -115,7 +185,7 @@ app.get('/api/runs/:id/events', (c) => {
   if (!run) return c.json({ error: 'Not found' }, 404)
   return streamSSE(c, async (stream) => {
     for (const ev of run.events) await stream.writeSSE({ event: 'run', data: JSON.stringify(ev) })
-    if (run.status !== 'running') {
+    if (run.status !== 'running' && run.status !== 'queued') {
       await stream.writeSSE({ event: 'end', data: run.status })
       return
     }
@@ -140,7 +210,18 @@ app.get('/api/runs/:id/events', (c) => {
 const WEB_DIST = path.join(REPO_ROOT, 'apps/web/dist')
 if (existsSync(WEB_DIST)) {
   const root = path.relative(process.cwd(), WEB_DIST)
+  // Each build renames its assets and deletes the old ones. A cached index.html would then load
+  // scripts that no longer exist (a blank page), so the page is never cached; the hashed assets
+  // are immutable and can be cached for good.
+  app.use('/*', async (c, next) => {
+    await next()
+    if (c.req.path.startsWith('/api/')) return
+    c.header('Cache-Control', c.req.path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache, no-store, must-revalidate')
+  })
   app.use('/*', serveStatic({ root }))
+  // A missing asset must 404, not fall through to index.html: the browser would get HTML where it
+  // expects a script and silently refuse it.
+  app.get('/assets/*', (c) => c.text('Not found', 404))
   app.get('*', serveStatic({ path: path.join(root, 'index.html') }))
 }
 

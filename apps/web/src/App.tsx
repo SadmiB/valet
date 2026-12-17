@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, needsSetup, pairLabel, type SetupData } from './api.ts'
+import { api, needsSetup, type SetupData } from './api.ts'
 import { SetupView } from './Setup.tsx'
+import { ChatView } from './Chat.tsx'
+import { InboxView, useInbox } from './Inbox.tsx'
 
 type Kind = 'review' | 'ship' | 'task'
-type Status = 'running' | 'done' | 'failed' | 'stopped'
+type Status = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
 
 interface RunEvent {
   at: string
-  type: 'status' | 'text' | 'tool' | 'tool_result' | 'result' | 'stderr'
+  type: 'status' | 'user' | 'text' | 'tool' | 'tool_result' | 'result' | 'stderr'
   text: string
 }
 
@@ -23,7 +25,7 @@ interface RunSummary {
   input: { kind: Kind }
 }
 
-const REPO_KEY = 'valet.lastRepo'
+const AUTO_REPO = 'auto: Claude finds it'
 
 function time(iso: string) {
   return new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -31,7 +33,9 @@ function time(iso: string) {
 
 export function App() {
   const [runs, setRuns] = useState<RunSummary[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
+  // 'inbox' (home), null (chat), 'form', 'setup', or a run id.
+  const [selected, setSelected] = useState<string | null>('inbox')
+  const inbox = useInbox()
   const [setup, setSetup] = useState<SetupData | null>(null)
 
   const refresh = useCallback(() => api<RunSummary[]>('/api/runs').then(setRuns).catch(() => {}), [])
@@ -40,28 +44,33 @@ export function App() {
     // First launch, or something needed is missing: open Setup before anything else.
     loadSetup().then((d) => needsSetup(d) && setSelected('setup')).catch(() => {})
   }, [loadSetup])
-  const defaultProfile = setup?.settings.profiles.find((p) => p.id === setup.settings.defaultProfile)
   const setupWarn = setup && needsSetup(setup)
 
+  // Poll faster while something is queued or running, so chat chips stay current.
+  const live = runs.some((r) => r.status === 'running' || r.status === 'queued')
   useEffect(() => {
     refresh()
-    const t = setInterval(refresh, 5000)
+    const t = setInterval(refresh, live ? 2000 : 5000)
     return () => clearInterval(t)
-  }, [refresh])
+  }, [refresh, live])
 
   return (
-    <div className="layout">
+    <div className={`layout ${selected === 'inbox' ? 'slim' : ''}`}>
       <aside>
         <h1>
           valet <span>hand over a ticket, get back an MR</span>
         </h1>
-        <button className="new" onClick={() => setSelected(null)}>
-          + New run
+        <button className={`new ${selected === 'inbox' ? 'on' : ''}`} onClick={() => setSelected('inbox')}>
+          Inbox{inbox.data?.needsYou ? <span className="badge">{inbox.data.needsYou}</span> : null}
+        </button>
+        <button className={`new ${selected === null ? 'on' : ''}`} onClick={() => setSelected(null)}>
+          New task
         </button>
         <button className={`settings-link ${selected === 'setup' ? 'on' : ''} ${setupWarn ? 'warn' : ''}`} onClick={() => setSelected('setup')}>
-          ⚙ Setup{setupWarn ? ': needs attention' : defaultProfile ? `: ${defaultProfile.name}` : ''}
+          ⚙ Setup{setupWarn ? ': needs attention' : ''}
         </button>
-        <ul className="runs">
+        {/* On the inbox the runs are already in the list, so the sidebar shrinks to give the panes room. */}
+        {selected !== 'inbox' && <ul className="runs">
           {runs.map((r) => (
             <li key={r.id} className={r.id === selected ? 'active' : ''} onClick={() => setSelected(r.id)}>
               <span className={`dot ${r.status}`} />
@@ -74,34 +83,34 @@ export function App() {
             </li>
           ))}
           {runs.length === 0 && <li className="empty">No runs yet</li>}
-        </ul>
+        </ul>}
       </aside>
       <main>
         {selected === 'setup' ? (
           setup && <SetupView data={setup} onChange={loadSetup} />
-        ) : selected ? (
-          <RunView key={selected} id={selected} onChange={refresh} />
-        ) : (
+        ) : selected === 'inbox' ? (
+          <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} />} />
+        ) : selected === 'form' ? (
           <NewRun
             setup={setup}
-            onSetup={() => setSelected('setup')}
             onStarted={(id) => {
               refresh()
               setSelected(id)
             }}
           />
+        ) : selected ? (
+          <RunView key={selected} id={selected} onChange={refresh} />
+        ) : (
+          <ChatView setup={setup} runs={runs} onOpenRun={setSelected} onOpenForm={() => setSelected('form')} onRunsChanged={refresh} />
         )}
       </main>
     </div>
   )
 }
 
-function NewRun({ setup, onSetup, onStarted }: { setup: SetupData | null; onSetup: () => void; onStarted: (id: string) => void }) {
+function NewRun({ setup, onStarted }: { setup: SetupData | null; onStarted: (id: string) => void }) {
   const [kind, setKind] = useState<Kind>('review')
-  const [form, setForm] = useState<Record<string, string | boolean>>({ repo: localStorage.getItem(REPO_KEY) ?? '', dryRun: true })
-  const profiles = setup?.settings.profiles ?? []
-  const profileId = String(form.profile || setup?.settings.defaultProfile || '')
-  const profile = profiles.find((p) => p.id === profileId)
+  const [form, setForm] = useState<Record<string, string | boolean>>({ repo: '', dryRun: true })
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -113,8 +122,7 @@ function NewRun({ setup, onSetup, onStarted }: { setup: SetupData | null; onSetu
     setError(null)
     setBusy(true)
     try {
-      if (form.repo) localStorage.setItem(REPO_KEY, String(form.repo))
-      const { id } = await api<{ id: string }>('/api/runs', { method: 'POST', body: JSON.stringify({ kind, ...form, profile: profileId || undefined }) })
+      const { id } = await api<{ id: string }>('/api/runs', { method: 'POST', body: JSON.stringify({ kind, ...form }) })
       onStarted(id)
     } catch (err) {
       setError((err as Error).message)
@@ -135,9 +143,7 @@ function NewRun({ setup, onSetup, onStarted }: { setup: SetupData | null; onSetu
 
       {kind === 'review' && (
         <>
-          {profile?.host === 'github' && (
-            <div className="hint">Review MR supports GitLab only for now; your default pair is {profile.name}.</div>
-          )}
+          <div className="hint">Review MR supports GitLab merge requests for now.</div>
           <label>
             Merge request
             <input required placeholder="peter-park/group/repo!123 or MR URL" value={String(form.mr ?? '')} onChange={set('mr')} />
@@ -148,7 +154,7 @@ function NewRun({ setup, onSetup, onStarted }: { setup: SetupData | null; onSetu
           </label>
           <label>
             Local clone <small>optional</small>
-            <input placeholder="/home/you/Workspace/peterpark/repo" value={String(form.repo ?? '')} onChange={set('repo')} />
+            <input placeholder={AUTO_REPO} value={String(form.repo ?? '')} onChange={set('repo')} />
           </label>
           <label className="check">
             <input type="checkbox" checked={!!form.post} onChange={set('post')} /> Stage findings as GitLab draft notes
@@ -156,60 +162,31 @@ function NewRun({ setup, onSetup, onStarted }: { setup: SetupData | null; onSetu
         </>
       )}
 
-      {kind === 'ship' &&
-        (profiles.length === 0 ? (
-          <div className="hint">
-            Add a ticketing + git platform pair first.{' '}
-            <button type="button" className="link" onClick={onSetup}>
-              Open Setup
-            </button>
-          </div>
-        ) : (
-          <>
-            <label>
-              Platform pair <small>ticketing system + git host</small>
-              <select value={profileId} onChange={set('profile')}>
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({pairLabel(setup!, p)}){p.id === setup!.settings.defaultProfile ? ' · default' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Ticket
-              <input
-                required
-                placeholder={profile ? setup!.ticketHint[profile.tracker] : ''}
-                value={String(form.ticket ?? '')}
-                onChange={set('ticket')}
-              />
-            </label>
-            <label>
-              Repo {profile?.repoRoot && <small>empty uses {profile.repoRoot}</small>}
-              <input
-                required={!profile?.repoRoot}
-                placeholder={profile?.repoRoot ?? '/home/you/Workspace/peterpark/repo'}
-                value={String(form.repo ?? '')}
-                onChange={set('repo')}
-              />
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={!!form.dryRun} onChange={set('dryRun')} /> Dry run (stop before touching{' '}
-              {profile ? pairLabel(setup!, profile).replace(' + ', ' or ') : 'the tracker or git host'})
-            </label>
-          </>
-        ))}
+      {kind === 'ship' && (
+        <>
+          <label>
+            Ticket <small>Linear, Jira, GitHub or GitLab issue: Claude finds where it lives</small>
+            <input required placeholder={setup?.ticketHint ?? 'IN-123'} value={String(form.ticket ?? '')} onChange={set('ticket')} />
+          </label>
+          <label>
+            Repo <small>optional</small>
+            <input placeholder={AUTO_REPO} value={String(form.repo ?? '')} onChange={set('repo')} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={!!form.dryRun} onChange={set('dryRun')} /> Dry run (stop before touching the tracker or git host)
+          </label>
+        </>
+      )}
 
       {kind === 'task' && (
         <>
           <label>
             Task
-            <textarea required rows={5} placeholder="Fix the lint errors in apps/foo" value={String(form.task ?? '')} onChange={set('task')} />
+            <textarea required rows={5} placeholder="Fix the lint errors in apps/foo of the valet repo" value={String(form.task ?? '')} onChange={set('task')} />
           </label>
           <label>
-            Repo
-            <input required placeholder="/home/you/Workspace/peterpark/repo" value={String(form.repo ?? '')} onChange={set('repo')} />
+            Repo <small>optional</small>
+            <input placeholder={AUTO_REPO} value={String(form.repo ?? '')} onChange={set('repo')} />
           </label>
         </>
       )}
@@ -222,25 +199,38 @@ function NewRun({ setup, onSetup, onStarted }: { setup: SetupData | null; onSetu
   )
 }
 
-function RunView({ id, onChange }: { id: string; onChange: () => void }) {
+export function RunView({ id, onChange }: { id: string; onChange: () => void }) {
   const [run, setRun] = useState<RunSummary & { result?: string } | null>(null)
   const [events, setEvents] = useState<RunEvent[]>([])
   const [showTools, setShowTools] = useState(false)
+  // Bumped after a reply, to reconnect the event stream (it closes when a turn ends).
+  const [conn, setConn] = useState(0)
+  const [reply, setReply] = useState('')
+  const [replyError, setReplyError] = useState<string | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    api<RunSummary & { result?: string }>(`/api/runs/${id}`).then(setRun)
+    const load = () => api<RunSummary & { result?: string }>(`/api/runs/${id}`).then(setRun).catch(() => {})
+    load()
+    setEvents([])
     const es = new EventSource(`/api/runs/${id}/events`)
-    es.addEventListener('run', (e) => setEvents((evs) => [...evs, JSON.parse((e as MessageEvent).data)]))
+    es.addEventListener('run', (e) => {
+      const ev = JSON.parse((e as MessageEvent).data) as RunEvent
+      setEvents((evs) => [...evs, ev])
+      if (ev.type === 'status') load() // queued -> running, session id, finish
+    })
     es.addEventListener('end', () => {
       es.close()
-      api<RunSummary & { result?: string }>(`/api/runs/${id}`).then(setRun)
+      load()
       onChange()
     })
     return () => es.close()
-  }, [id, onChange])
+  }, [id, onChange, conn])
 
-  useEffect(() => bottom.current?.scrollIntoView({ block: 'end' }), [events.length])
+  // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call it as a cleanup.
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: 'end' })
+  }, [events.length])
 
   if (!run) return <div className="loading">Loading...</div>
 
@@ -249,9 +239,29 @@ function RunView({ id, onChange }: { id: string; onChange: () => void }) {
     onChange()
   }
 
+  async function sendReply(e: FormEvent) {
+    e.preventDefault()
+    setReplyError(null)
+    try {
+      await api(`/api/runs/${id}/continue`, { method: 'POST', body: JSON.stringify({ message: reply }) })
+      setReply('')
+      setConn((n) => n + 1)
+      onChange()
+    } catch (err) {
+      setReplyError((err as Error).message)
+    }
+  }
+
   const visible = showTools ? events : events.filter((e) => e.type !== 'tool_result' && e.type !== 'stderr')
-  // A workflow run ends one turn early ("still running") and resumes when it finishes: only the last result is final.
-  const lastResult = visible.map((e) => e.type).lastIndexOf('result')
+  // A workflow turn can end early ("still running") and resume when it finishes. A result is
+  // final when no other result follows it before the next user reply.
+  const finalResults = new Set<number>()
+  visible.forEach((e, i) => {
+    if (e.type !== 'result') return
+    const next = visible.slice(i + 1).find((x) => x.type === 'result' || x.type === 'user')
+    if (!next || next.type === 'user') finalResults.add(i)
+  })
+  const busy = run.status === 'running' || run.status === 'queued'
 
   return (
     <div className="run">
@@ -267,7 +277,7 @@ function RunView({ id, onChange }: { id: string; onChange: () => void }) {
           <label className="check">
             <input type="checkbox" checked={showTools} onChange={(e) => setShowTools(e.target.checked)} /> tool output
           </label>
-          {run.status === 'running' && <button onClick={stop}>Stop</button>}
+          {busy && <button onClick={stop}>{run.status === 'queued' ? 'Remove from queue' : 'Stop'}</button>}
         </div>
       </header>
       {run.sessionId && (
@@ -276,13 +286,23 @@ function RunView({ id, onChange }: { id: string; onChange: () => void }) {
         </div>
       )}
       <div className="events">
+        {run.status === 'queued' && <div className="ev status"><pre>Waiting for a free slot (runs start as others finish).</pre></div>}
         {visible.map((e, i) => (
-          <div key={i} className={`ev ${e.type === 'result' && i !== lastResult ? 'text' : e.type}`}>
+          <div key={i} className={`ev ${e.type === 'result' && !finalResults.has(i) ? 'text' : e.type}`}>
             <pre>{e.text}</pre>
           </div>
         ))}
         <div ref={bottom} />
       </div>
+      {run.sessionId && !busy && (
+        <form className="reply" onSubmit={sendReply}>
+          <input placeholder="Reply to Claude in this run (continues the same session)" value={reply} onChange={(e) => setReply(e.target.value)} />
+          <button className="go" disabled={!reply.trim()}>
+            Send
+          </button>
+          {replyError && <div className="error small">{replyError}</div>}
+        </form>
+      )}
     </div>
   )
 }

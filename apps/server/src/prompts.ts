@@ -1,11 +1,12 @@
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { getProfile, pairLabel, REPO_ROOT, TICKET_HINT, TICKET_RES } from './settings.ts'
+import { REPO_ROOT, TICKET_HINT, TICKET_RE } from './settings.ts'
 
 export { REPO_ROOT }
 const WORKFLOWS = path.join(REPO_ROOT, '.claude/workflows')
-const DEFAULT_CWD = path.join(homedir(), 'Workspace')
+// Where local clones live: runs without a repo start here and find (or clone) the right one.
+export const WORKSPACE = process.env.VALET_WORKSPACE ?? path.join(homedir(), 'Workspace')
 
 export type RunKind = 'review' | 'ship' | 'task'
 
@@ -15,8 +16,8 @@ export interface RunInput {
   profiles?: string
   post?: boolean
   ticket?: string
-  profile?: string
   dryRun?: boolean
+  /** Optional everywhere: without it, Claude finds the repo. */
   repo?: string
   task?: string
 }
@@ -30,12 +31,9 @@ export interface PreparedRun {
 // peter-park/<group>/<repo>!123 or a full GitLab MR URL
 const MR_RE = /^([\w.-]+\/)+[\w.-]+!\d+$|^https:\/\/[\w.-]+\/.+\/-\/merge_requests\/\d+/
 
-function checkRepo(repo: string | undefined, required: boolean): string | undefined {
-  if (!repo) {
-    if (required) throw new Error('A repo path is required.')
-    return undefined
-  }
-  if (!path.isAbsolute(repo)) throw new Error('Repo must be an absolute path.')
+function checkRepo(repo: string | undefined): string | undefined {
+  if (!repo) return undefined
+  if (!path.isAbsolute(repo)) throw new Error('Repo must be an absolute path, or leave it empty and Claude finds it.')
   if (!existsSync(repo) || !statSync(repo).isDirectory()) throw new Error(`Repo not found: ${repo}`)
   return repo
 }
@@ -49,12 +47,14 @@ function workflowPrompt(name: string, args: Record<string, unknown>, finish: str
   ].join('\n')
 }
 
+const FIND_REPO = `First find the repo this task is about: look for local git clones under ${WORKSPACE} (up to 3 levels deep; folders named "<repo>.<branch>" are worktrees, prefer the main clone) and pick the one the task names or clearly concerns. Say which repo you picked and why. If the task does not make the repo clear, stop and list the likely candidates instead of guessing.`
+
 export function prepare(input: RunInput): PreparedRun {
   switch (input.kind) {
     case 'review': {
       const mr = input.mr?.trim()
       if (!mr || !MR_RE.test(mr)) throw new Error('MR must look like group/repo!123 or a GitLab MR URL.')
-      const repo = checkRepo(input.repo?.trim(), false)
+      const repo = checkRepo(input.repo?.trim())
       const args: Record<string, unknown> = { mr }
       if (repo) args.repo = repo
       if (input.profiles?.trim()) {
@@ -64,37 +64,40 @@ export function prepare(input: RunInput): PreparedRun {
       if (input.post) args.post = true
       return {
         title: `Review ${mr}`,
-        cwd: repo ?? DEFAULT_CWD,
+        cwd: repo ?? WORKSPACE,
         prompt: workflowPrompt('review-mr', args, 'Then reply with the verdict and a short list of the findings.'),
       }
     }
     case 'ship': {
-      const profile = getProfile(input.profile)
-      if (!profile) throw new Error('Set up a ticketing + git platform pair first (Setup > Platforms).')
-      const label = pairLabel(profile)
       let ticket = input.ticket?.trim() ?? ''
-      if (profile.tracker === 'linear' || profile.tracker === 'jira') ticket = ticket.toUpperCase()
-      if (!ticket || !TICKET_RES[profile.tracker].test(ticket)) {
-        throw new Error(`For ${label}, the ticket must look like ${TICKET_HINT[profile.tracker]}.`)
-      }
-      const repo = checkRepo(input.repo?.trim() || profile.repoRoot, true)!
-      const args: Record<string, unknown> = { ticket, repo, tracker: profile.tracker, host: profile.host, hostUrl: profile.hostUrl }
-      if (profile.trackerUrl) args.trackerUrl = profile.trackerUrl
+      if (!ticket || !TICKET_RE.test(ticket)) throw new Error(`The ticket must look like ${TICKET_HINT}.`)
+      if (/^[A-Za-z][A-Za-z0-9]{1,9}-\d+$/.test(ticket)) ticket = ticket.toUpperCase()
+      const repo = checkRepo(input.repo?.trim())
+      // Tracker, git host and (without a repo) the repo itself are worked out by the workflow.
+      const args: Record<string, unknown> = { ticket, workspace: WORKSPACE }
+      if (repo) args.repo = repo
       if (input.dryRun) args.dryRun = true
       return {
-        title: `Ship ${ticket} · ${profile.name}${input.dryRun ? ' (dry run)' : ''}`,
-        cwd: repo,
-        prompt: workflowPrompt('ship-ticket', args, `Then reply with the draft ${profile.host === 'github' ? 'PR' : 'MR'} link (if any) and what is still open.`),
+        title: `Ship ${ticket}${repo ? ` in ${path.basename(repo)}` : ''}${input.dryRun ? ' (dry run)' : ''}`,
+        cwd: repo ?? WORKSPACE,
+        prompt: workflowPrompt('ship-ticket', args, 'Then reply with the repo it used, the draft MR/PR link (if any) and what is still open.'),
       }
     }
     case 'task': {
       const task = input.task?.trim()
       if (!task) throw new Error('Describe the task.')
-      const repo = checkRepo(input.repo?.trim() || getProfile(input.profile)?.repoRoot, true)!
+      const repo = checkRepo(input.repo?.trim())
       return {
         title: task.length > 60 ? `${task.slice(0, 57)}...` : task,
-        cwd: repo,
-        prompt: `${task}\n\nKeep the change small. Do not push, merge or post anything; finish with a short summary of what changed.`,
+        cwd: repo ?? WORKSPACE,
+        prompt: [
+          task,
+          '',
+          repo ? '' : FIND_REPO,
+          'Keep the change small. Do not push, merge or post anything; finish with a short summary of what changed.',
+        ]
+          .filter(Boolean)
+          .join('\n'),
       }
     }
     default:

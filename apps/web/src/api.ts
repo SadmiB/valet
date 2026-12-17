@@ -1,44 +1,17 @@
-export type Tracker = 'linear' | 'jira' | 'github' | 'gitlab'
-export type Host = 'gitlab' | 'github'
-
-export interface Pair {
-  id: string
-  tracker: Tracker
-  host: Host
-  label: string
-}
-
-export interface Profile {
-  id: string
-  name: string
-  tracker: Tracker
-  host: Host
-  hostUrl: string
-  trackerUrl?: string
-  repoRoot?: string
-}
-
-export interface Settings {
-  profiles: Profile[]
-  defaultProfile?: string
-}
-
 export interface ToolStatus {
   id: string
   name: string
   why: string
   installed: boolean
   version?: string
+  /** Required (git, Claude); the platform CLIs are recommended. */
   needed: boolean
   installCommand?: string
   needsSudo: boolean
 }
 
 export interface SetupData {
-  pairs: Pair[]
-  ticketHint: Record<Tracker, string>
-  defaultHostUrl: Record<Host, string>
-  settings: Settings
+  ticketHint: string
   packageManager: string
   tools: ToolStatus[]
 }
@@ -48,16 +21,21 @@ export interface AccessStatus {
   detail: string
 }
 
+/** Which platforms Claude can reach right now: valet itself configures none of them. */
+export interface AccessData {
+  gitlab: AccessStatus
+  github: AccessStatus
+  linear: AccessStatus
+  jira: AccessStatus
+}
+
 export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...init })
   const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
+  // Keep extra fields (e.g. itemErrors) on the error for callers that show them.
+  if (!res.ok) throw Object.assign(new Error(body.error ?? `HTTP ${res.status}`), body)
   return body as T
 }
 
-export const pairLabel = (data: SetupData, p: Pick<Profile, 'tracker' | 'host'>) =>
-  data.pairs.find((x) => x.tracker === p.tracker && x.host === p.host)?.label ?? `${p.tracker} + ${p.host}`
-
-/** True when the app should open Setup first: no pairs yet, or a needed tool is missing. */
-export const needsSetup = (data: SetupData) =>
-  data.settings.profiles.length === 0 || data.tools.some((t) => t.needed && !t.installed)
+/** True when the app should open Setup first: git or Claude is missing. */
+export const needsSetup = (data: SetupData) => data.tools.some((t) => t.needed && !t.installed)

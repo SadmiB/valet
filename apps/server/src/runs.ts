@@ -6,11 +6,11 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { prepare, REPO_ROOT, type RunInput } from './prompts.ts'
 
-export type RunStatus = 'running' | 'done' | 'failed' | 'stopped'
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
 
 export interface RunEvent {
   at: string
-  type: 'status' | 'text' | 'tool' | 'tool_result' | 'result' | 'stderr'
+  type: 'status' | 'user' | 'text' | 'tool' | 'tool_result' | 'result' | 'stderr'
   text: string
 }
 
@@ -26,6 +26,8 @@ export interface Run {
   costUsd?: number
   result?: string
   events: RunEvent[]
+  /** The prompt to send when a queued run starts. */
+  prompt?: string
 }
 
 const DATA_DIR = path.join(REPO_ROOT, 'data/runs')
@@ -33,6 +35,9 @@ mkdirSync(DATA_DIR, { recursive: true })
 
 const PERMISSION_MODE = process.env.VALET_PERMISSION_MODE ?? 'auto'
 const MAX_EVENT_TEXT = 4000
+// Parallel Claude sessions; the rest wait in a queue. Each run is a full session, so this caps cost and load.
+const MAX_PARALLEL = Math.max(1, Number(process.env.VALET_MAX_PARALLEL ?? 3))
+const queue: string[] = []
 
 const runs = new Map<string, Run>()
 const procs = new Map<string, ChildProcess>()
@@ -43,7 +48,7 @@ bus.setMaxListeners(100)
 for (const f of readdirSync(DATA_DIR).filter((f) => f.endsWith('.json'))) {
   try {
     const run = JSON.parse(readFileSync(path.join(DATA_DIR, f), 'utf8')) as Run
-    if (run.status === 'running') run.status = 'stopped'
+    if (run.status === 'running' || run.status === 'queued') run.status = 'stopped'
     runs.set(run.id, run)
   } catch {
     /* skip unreadable file */
@@ -79,8 +84,9 @@ function handleLine(run: Run, line: string) {
     return
   }
   if (msg.type === 'system' && msg.subtype === 'init') {
+    const resumed = run.sessionId !== undefined
     run.sessionId = msg.session_id
-    push(run, 'status', `Session ${msg.session_id} started in ${run.cwd}`)
+    if (!resumed) push(run, 'status', `Session ${msg.session_id} started in ${run.cwd}`)
   } else if (msg.type === 'assistant') {
     for (const block of msg.message?.content ?? []) {
       if (block.type === 'text' && block.text?.trim()) push(run, 'text', block.text)
@@ -119,25 +125,53 @@ export function startRun(input: RunInput): Run {
     title: prepared.title,
     input,
     cwd: prepared.cwd,
-    status: 'running',
+    status: 'queued',
     startedAt: new Date().toISOString(),
     events: [],
+    prompt: prepared.prompt,
   }
   runs.set(run.id, run)
+  queue.push(run.id)
+  push(run, 'status', 'Queued')
+  save(run)
+  pump()
+  return run
+}
 
+const active = () => [...runs.values()].filter((r) => r.status === 'running').length
+
+/** Start queued runs while there is room. */
+function pump() {
+  while (queue.length && active() < MAX_PARALLEL) {
+    const run = runs.get(queue.shift()!)
+    if (!run || run.status !== 'queued') continue
+    spawnClaude(run, ['-p', run.prompt ?? ''])
+  }
+}
+
+/** Send a follow-up message to a finished run: resumes its Claude session. */
+export function continueRun(id: string, message: string): Run {
+  const run = runs.get(id)
+  if (!run) throw new Error('Run not found.')
+  if (run.status === 'running' || run.status === 'queued') throw new Error('Wait for the run to finish before replying.')
+  if (!run.sessionId) throw new Error('This run has no Claude session to continue.')
+  if (!message.trim()) throw new Error('Write a message.')
+  push(run, 'user', message.trim())
+  run.endedAt = undefined
+  spawnClaude(run, ['-p', message.trim(), '--resume', run.sessionId])
+  return run
+}
+
+function spawnClaude(run: Run, promptArgs: string[]) {
+  run.status = 'running'
   const child = spawn(
     'claude',
-    [
-      '-p', prepared.prompt,
-      '--output-format', 'stream-json',
-      '--verbose',
-      '--permission-mode', PERMISSION_MODE,
-      '--permission-prompts', 'none',
-    ],
-    { cwd: prepared.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
+    [...promptArgs, '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none'],
+    { cwd: run.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
   )
   procs.set(run.id, child)
   push(run, 'status', `Started (permission mode: ${PERMISSION_MODE})`)
+  bus.emit(`${run.id}:start`)
 
   createInterface({ input: child.stdout! }).on('line', (l) => l.trim() && handleLine(run, l))
   createInterface({ input: child.stderr! }).on('line', (l) => l.trim() && push(run, 'stderr', l))
@@ -153,16 +187,24 @@ export function startRun(input: RunInput): Run {
     push(run, 'status', `Finished: ${run.status} (exit ${code ?? 'signal'})`)
     save(run)
     bus.emit(`${run.id}:end`)
+    pump()
   })
-
   save(run)
-  return run
 }
 
 export function stopRun(id: string): boolean {
-  const child = procs.get(id)
   const run = runs.get(id)
-  if (!child || !run) return false
+  if (!run) return false
+  if (run.status === 'queued') {
+    run.status = 'stopped'
+    run.endedAt = new Date().toISOString()
+    push(run, 'status', 'Removed from the queue')
+    save(run)
+    bus.emit(`${run.id}:end`)
+    return true
+  }
+  const child = procs.get(id)
+  if (!child) return false
   run.status = 'stopped'
   child.kill('SIGTERM')
   return true

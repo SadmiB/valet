@@ -8,5 +8,19 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <!-- If the app script never ran (e.g. a stale cached page pointing at deleted assets), say so instead of staying blank. -->
+    <script>
+      setTimeout(function () {
+        var root = document.getElementById('root')
+        if (root && !root.hasChildNodes()) {
+          root.innerHTML =
+            '<div style="font-family:system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:24px;line-height:1.5">' +
+            '<h2 style="margin:0 0 8px">valet did not load</h2>' +
+            '<p>The page could not load its script. This usually means an old copy of the page was cached after valet was rebuilt.</p>' +
+            '<button onclick="location.reload(true)" style="font:inherit;padding:8px 18px;cursor:pointer">Reload</button>' +
+            '<p style="opacity:.7;font-size:13px">If it stays blank, press Ctrl+Shift+R, and check that the server is running (pnpm start).</p></div>'
+        }
+      }, 4000)
+    </script>
   </body>
 </html>
