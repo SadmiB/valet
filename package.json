@@ -1,0 +1,11 @@
+{
+  "name": "valet",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "build": "pnpm -r build",
+    "start": "pnpm --filter web build && pnpm --filter server start",
+    "typecheck": "pnpm -r typecheck"
+  }
+}
