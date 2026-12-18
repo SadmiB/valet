@@ -1,0 +1,114 @@
+// The conversation of a Claude session, read from its transcript in ~/.claude/projects, so the
+// inbox can show what you asked and what Claude said and did without opening the session.
+//
+// The transcript format is internal to Claude Code: read best-effort, skip what is not understood.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
+
+const PROJECTS = path.join(homedir(), '.claude/projects')
+
+export interface ToolCall {
+  name: string
+  /** One line: the command, file or query it was called with. */
+  summary: string
+}
+
+export interface Turn {
+  role: 'you' | 'claude'
+  at: string
+  text: string
+  tools: ToolCall[]
+}
+
+const fileCache = new Map<string, string>()
+
+/** Finds <sessionId>.jsonl under any project folder (the folder name depends on the session's cwd). */
+function findFile(sessionId: string): string | null {
+  if (!/^[\w-]+$/.test(sessionId)) return null
+  const hit = fileCache.get(sessionId)
+  if (hit && existsSync(hit)) return hit
+  try {
+    for (const dir of readdirSync(PROJECTS)) {
+      const f = path.join(PROJECTS, dir, `${sessionId}.jsonl`)
+      if (existsSync(f)) {
+        fileCache.set(sessionId, f)
+        return f
+      }
+    }
+  } catch {
+    /* no projects folder */
+  }
+  return null
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+
+function toolSummary(name: string, input: Record<string, any>): string {
+  const pick = input.description ?? input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.query ?? input.url ?? input.prompt ?? input.subject ?? input.skill
+  const short = name.replace(/^mcp__(claude_ai_)?/, '').replace(/__/g, ' ')
+  return pick ? `${short}: ${clip(String(pick).replace(/\s+/g, ' ').trim(), 140)}` : short
+}
+
+/** A human message as you typed it: a slash command shows as "/name args"; system tags are dropped. */
+function humanText(content: string): string {
+  const cmd = content.match(/<command-name>([^<]+)<\/command-name>/)
+  if (cmd) {
+    const args = content.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1]?.trim() ?? ''
+    return `${cmd[1].trim()}${args ? ` ${args}` : ''}`
+  }
+  return content.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
+}
+
+const parsed = new Map<string, { mtime: number; turns: Turn[] }>()
+
+function parse(file: string): Turn[] {
+  const mtime = statSync(file).mtimeMs
+  const hit = parsed.get(file)
+  if (hit && hit.mtime === mtime) return hit.turns
+  const turns: Turn[] = []
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line) continue
+    let o: any
+    try {
+      o = JSON.parse(line)
+    } catch {
+      continue
+    }
+    // Subagent conversations are their own story; the main thread is what you talked to.
+    if (o.isSidechain || o.isMeta) continue
+    const content = o.message?.content
+    const at = String(o.timestamp ?? '')
+    if (o.type === 'user' && o.origin?.kind === 'human') {
+      const text = typeof content === 'string' ? humanText(content) : Array.isArray(content) ? content.filter((c: any) => c.type === 'text').map((c: any) => humanText(c.text)).join('\n') : ''
+      if (text) turns.push({ role: 'you', at, text, tools: [] })
+    } else if (o.type === 'assistant' && Array.isArray(content)) {
+      let last = turns.at(-1)
+      // Consecutive assistant messages, with only tool results between them, are one turn.
+      if (!last || last.role !== 'claude') {
+        last = { role: 'claude', at, text: '', tools: [] }
+        turns.push(last)
+      }
+      for (const c of content) {
+        if (c.type === 'text' && c.text?.trim()) last.text = last.text ? `${last.text}\n\n${c.text.trim()}` : c.text.trim()
+        else if (c.type === 'tool_use') last.tools.push({ name: c.name, summary: toolSummary(c.name, c.input ?? {}) })
+      }
+      last.at = at || last.at
+    }
+  }
+  parsed.set(file, { mtime, turns })
+  if (parsed.size > 50) parsed.delete(parsed.keys().next().value!)
+  return turns
+}
+
+/** The last `limit` turns of a session, oldest first, and how many earlier ones were left out. */
+export function conversation(sessionId: string, limit = 40): { turns: Turn[]; earlier: number; found: boolean } {
+  const file = findFile(sessionId)
+  if (!file) return { turns: [], earlier: 0, found: false }
+  try {
+    const all = parse(file).filter((t) => t.text || t.tools.length)
+    return { turns: all.slice(-limit), earlier: Math.max(0, all.length - limit), found: true }
+  } catch {
+    return { turns: [], earlier: 0, found: false }
+  }
+}

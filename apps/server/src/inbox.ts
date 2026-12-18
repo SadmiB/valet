@@ -12,8 +12,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { continueRun, getRun, listRuns, startRun, stopRun } from './runs.ts'
+import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from './runs.ts'
 import { REPO_ROOT } from './settings.ts'
+import { allDomains, domainOf, lastError, sorting, sortPending } from './domains.ts'
+import { conversation } from './transcript.ts'
+import { untilExit } from './cli.ts'
 
 const run = promisify(execFile)
 const JOBS_DIR = path.join(homedir(), '.claude/jobs')
@@ -42,6 +45,13 @@ export interface InboxItem {
   open?: string
   /** valet run id, to open the run page. */
   runId?: string
+  /** Repo the session is about, when it can be told: from its folder, else from the MRs it made. */
+  project?: string
+  /** Initiative the session belongs to: suggested by a model, or set by you. */
+  domain?: string
+  domainSource?: 'manual' | 'auto'
+  /** The valet run that started this background session, if any. */
+  fromRun?: string
   /** What valet can do to this session from the card. */
   can: { reply: boolean; stop: boolean; forReal: boolean }
   /** Why reply is off, when it is. */
@@ -49,7 +59,8 @@ export interface InboxItem {
 }
 
 // Lower sorts first.
-const RANK: Record<InboxState, number> = { blocked: 0, failed: 1, done: 2, idle: 3, working: 4, queued: 5 }
+const RANK: Record<InboxState, number> = { working: 0, queued: 1, blocked: 2, failed: 3, done: 4, idle: 5 }
+const LIVE = new Set<InboxState>(['working', 'queued'])
 const ATTENTION: InboxState[] = ['blocked', 'failed', 'done', 'idle']
 
 // --- Dismissals: key -> the sig that was dismissed ---------------------------
@@ -168,7 +179,7 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
     title: job.name || row.name || row.id || 'Background session',
     state,
     detail,
-    intent: job.intent ? short(job.intent, 200) : undefined,
+    intent: job.intent ? short(job.intent, 800) : undefined,
     cwd: job.worktreePath ?? row.cwd ?? job.cwd ?? '',
     links,
     updatedAt: iso(job.lastTerminalAt ?? job.updatedAt ?? row.startedAt),
@@ -196,7 +207,8 @@ function backgroundCan(row: AgentRow, job: Record<string, any>, state: InboxStat
 
 function valetItems(): InboxItem[] {
   return listRuns()
-    .filter((r) => r.status !== 'stopped')
+    // Background runs show as their Claude session instead.
+    .filter((r) => r.status !== 'stopped' && !r.background)
     .map((r) => {
       const state: InboxState = r.status === 'running' ? 'working' : (r.status as InboxState)
       const live = state === 'working' || state === 'queued'
@@ -248,9 +260,16 @@ export interface HistoryEntry {
  * What a background session has said, oldest first: the messages it wrote at the end of each
  * turn (from its timeline), so the detail pane reads like the conversation without opening it.
  */
-export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[] }> {
+export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[]; conversation?: ReturnType<typeof conversation> }> {
   const { row } = await findItem(key)
-  if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [] }
+  // The whole conversation (your messages, Claude's answers and tool calls) from the transcript.
+  const convo = row?.sessionId ? conversation(row.sessionId, 60) : undefined
+  if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [], conversation: convo }
+  return { ...timeline(row.id, limit), conversation: convo }
+}
+
+function timeline(id: string, limit: number): { entries: HistoryEntry[] } {
+  const row = { id }
   try {
     const entries: HistoryEntry[] = []
     for (const line of readFileSync(path.join(JOBS_DIR, row.id, 'timeline.jsonl'), 'utf8').split('\n')) {
@@ -271,11 +290,16 @@ export async function history(key: string, limit = 25): Promise<{ entries: Histo
 }
 
 
-export async function reply(key: string, message: string): Promise<void> {
+/**
+ * Continues a session with your message. With interrupt, a working background session is
+ * stopped first (its conversation is kept), the same way the stop-then-resume below works.
+ */
+export async function reply(key: string, message: string, interrupt = false): Promise<void> {
   const text = message.trim()
   if (!text) throw new Error('Write a message.')
   const { item, row } = await findItem(key)
-  if (!item.can.reply) throw new Error(item.replyNote ?? 'This session cannot take a reply from here.')
+  const canInterrupt = interrupt && item.source === 'background' && item.state === 'working' && !!row?.id
+  if (!item.can.reply && !canInterrupt) throw new Error(item.replyNote ?? 'This session cannot take a reply from here.')
   if (item.runId) {
     continueRun(item.runId, text)
     return invalidate()
@@ -285,7 +309,7 @@ export async function reply(key: string, message: string): Promise<void> {
   const cwd = [job.originCwd, job.cwd, row.cwd].find((d) => typeof d === 'string' && existsSync(d)) ?? homedir()
   // A background session that is still loaded would fork into a copy on resume. Stopping it
   // first (its conversation is kept) makes the resume continue the same session under the same id.
-  if (row.pid) await untilExit(['stop', row.id], cwd, 30_000)
+  if (row.pid) await stopAndWait(row.id, cwd, row.pid)
   // A leading dash would read as a flag.
   const prompt = text.startsWith('-') ? ` ${text}` : text
   // No flags on purpose: the session keeps its own saved model and permission mode, and any
@@ -298,31 +322,37 @@ export async function reply(key: string, message: string): Promise<void> {
   if (!/backgrounded/i.test(out)) throw new Error(`Claude did not take the reply: ${short(out, 300) || 'no output'}`)
 }
 
+
 /**
- * Runs a claude command and resolves with its output when the process exits. Not when its
- * output pipes close: `claude --bg` can leave a daemon holding them open long after it returns.
+ * Stops a background session and waits until its process has exited. `claude stop` returns,
+ * and the session list says "stopped", before the process is gone; resuming in that window
+ * makes Claude start a copy ("already running in the background"). Tested: the process exits
+ * about 1 s after the stop, and a resume after that continues the same session.
  */
-function untilExit(args: string[], cwd: string, timeoutMs: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn('claude', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = ''
-    child.stdout.on('data', (d) => (out += d))
-    child.stderr.on('data', (d) => (out += d))
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM')
-      reject(new Error(`claude ${args[0]} did not finish in ${timeoutMs / 1000}s.`))
-    }, timeoutMs)
-    child.on('error', (err) => (clearTimeout(timer), reject(err)))
-    // Give the last output a moment to arrive, then stop listening so the pipes can't hold us.
-    child.on('exit', () => {
-      clearTimeout(timer)
-      setTimeout(() => {
-        child.stdout.destroy()
-        child.stderr.destroy()
-        resolve(out)
-      }, 150)
-    })
-  })
+async function stopAndWait(id: string, cwd: string, pid?: number): Promise<void> {
+  await untilExit(['stop', id], cwd, 30_000)
+  if (!pid) return
+  const alive = () => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  for (let i = 0; i < 60 && alive(); i++) await new Promise((r) => setTimeout(r, 500))
+  if (alive()) throw new Error('The session did not stop within 30 s. Try again in a moment.')
+}
+
+/** `claude rm`: takes a finished background session off the list (its conversation is kept). */
+export async function remove(key: string): Promise<void> {
+  const { item, row } = await findItem(key)
+  if (item.source !== 'background' || !row?.id) throw new Error('Only background sessions can be removed.')
+  if (item.state === 'working') throw new Error('It is working: stop it first.')
+  if (row.pid) await stopAndWait(row.id, homedir(), row.pid)
+  const out = await untilExit(['rm', row.id], homedir(), 30_000)
+  invalidate()
+  if (!/removed/i.test(out)) throw new Error(`Claude did not remove it: ${short(out, 300) || 'no output'}`)
 }
 
 export async function stop(key: string): Promise<void> {
@@ -336,31 +366,109 @@ export async function stop(key: string): Promise<void> {
 /** Repeat a finished dry run for real: same ticket and repo, opens the draft MR/PR. Returns the new run id. */
 export async function forReal(key: string): Promise<string> {
   const { item } = await findItem(key)
-  const old = item.runId ? getRun(item.runId) : undefined
+  const runId = item.runId ?? item.fromRun
+  const old = runId ? getRun(runId) : undefined
   if (!old || !item.can.forReal) throw new Error('Only a finished dry run can be repeated for real.')
   const started = startRun({ ...old.input, dryRun: false })
   invalidate()
   return started.id
 }
 
+// --- Projects ----------------------------------------------------------------
+
+const topCache = new Map<string, string | null>()
+
+/** The git repo folder containing dir (a .git dir or worktree file), or null. Stops at home. */
+function gitTop(dir: string): string | null {
+  if (topCache.has(dir)) return topCache.get(dir)!
+  let d = path.resolve(dir)
+  let found: string | null = null
+  const home = homedir()
+  while (d.startsWith(home) && d !== home) {
+    if (existsSync(path.join(d, '.git'))) {
+      found = d
+      break
+    }
+    d = path.dirname(d)
+  }
+  topCache.set(dir, found)
+  return found
+}
+
+/** Short repo name for a folder: worktrees count as their main repo. */
+function repoName(dir: string): string | null {
+  // Claude Code worktrees: <repo>/.claude/worktrees/<name>
+  const wt = dir.match(/^(.*)\/\.claude\/worktrees\//)
+  if (wt) return path.basename(wt[1])
+  const top = gitTop(dir)
+  if (!top) return null
+  const base = path.basename(top)
+  // Sibling worktree folders named "<repo>.<branch>", next to the main clone.
+  const dot = base.indexOf('.')
+  if (dot > 0 && existsSync(path.join(path.dirname(top), base.slice(0, dot)))) return base.slice(0, dot)
+  return base
+}
+
+const MR_PROJECT = /^https:\/\/[^/]+\/(.+?)\/-\/merge_requests\//
+
+function projectOf(item: InboxItem): string | undefined {
+  const fromFolder = item.cwd ? repoName(item.cwd) : null
+  if (fromFolder) return fromFolder
+  // Most frequent MR repo; on a tie the first one the session produced.
+  const counts = new Map<string, number>()
+  for (const l of item.links) {
+    const m = l.href.match(MR_PROJECT)
+    if (m) counts.set(path.basename(m[1]), (counts.get(path.basename(m[1])) ?? 0) + 1)
+  }
+  let best: string | undefined
+  for (const [name, n] of counts) if (!best || n > counts.get(best)!) best = name
+  return best
+}
+
 // --- The list ----------------------------------------------------------------
 
 let cache: { at: number; items: InboxItem[] } | undefined
 
-export async function listInbox(): Promise<{ items: InboxItem[]; needsYou: number }> {
+export interface InboxList {
+  items: InboxItem[]
+  needsYou: number
+  domains: string[]
+  /** True while the model is naming domains for new sessions. */
+  sortingDomains: boolean
+  domainError: string | null
+}
+
+export async function listInbox(): Promise<InboxList> {
   if (!cache || Date.now() - cache.at > 2500) {
     const valet = valetItems()
-    // A valet run is also a Claude session: show it once, as the valet run.
-    const valetSessions = new Set(listRuns().map((r) => r.sessionId).filter(Boolean))
-    const claude = (await agentRows())
+    const rows = await agentRows()
+    syncBackground(rows)
+    const all = listRuns()
+    // A headless valet run is also a Claude session: show it once, as the valet run.
+    const valetSessions = new Set(all.filter((r) => !r.background).map((r) => r.sessionId).filter(Boolean))
+    // A background run shows as its Claude session; it remembers the run it came from.
+    const bgRuns = new Map(all.filter((r) => r.background?.sessionId).map((r) => [r.background!.sessionId!, r]))
+    const claude = rows
       .filter((r) => !valetSessions.has(r.sessionId))
-      .map(claudeItem)
+      .map((r) => {
+        const item = claudeItem(r)
+        const origin = r.sessionId ? bgRuns.get(r.sessionId) : undefined
+        if (!item || !origin) return item
+        const dryRunDone = item.state === 'done' && origin.input.kind === 'ship' && origin.input.dryRun === true
+        return { ...item, fromRun: origin.id, can: { ...item.can, forReal: dryRunDone } }
+      })
       .filter((x): x is InboxItem => !!x)
-    cache = { at: Date.now(), items: [...claude, ...valet] }
+    cache = { at: Date.now(), items: [...claude, ...valet].map((i) => ({ ...i, project: projectOf(i) })) }
   }
   const dismissed = readDismissed()
   const items = cache.items
-    .map((i) => ({ ...i, needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig }))
-    .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt))
-  return { items, needsYou: items.filter((i) => i.needsYou).length }
+    .map((i) => {
+      const d = domainOf(i.key)
+      return { ...i, needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig, domain: d.domain, domainSource: d.source }
+    })
+    // Working sessions on top, then what needs you, then the rest; newest first inside each.
+    .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || Number(b.needsYou) - Number(a.needsYou) || RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt))
+  // Name domains for new sessions in the background; the list refreshes when it is done.
+  sortPending(items, invalidate)
+  return { items, needsYou: items.filter((i) => i.needsYou).length, domains: allDomains(), sortingDomains: sorting(), domainError: lastError }
 }

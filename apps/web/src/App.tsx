@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, needsSetup, type SetupData } from './api.ts'
 import { SetupView } from './Setup.tsx'
 import { ChatView } from './Chat.tsx'
 import { InboxView, useInbox } from './Inbox.tsx'
+import { ReviewsView, useReviews } from './Reviews.tsx'
+import { TodoView, useTodo } from './Todo.tsx'
+import { buildLinkContext, LinkCtx, Markdown } from './Markdown.tsx'
 
 type Kind = 'review' | 'ship' | 'task'
 type Status = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
@@ -23,6 +26,8 @@ interface RunSummary {
   costUsd?: number
   cwd: string
   input: { kind: Kind }
+  /** Set when the run is a Claude background session; it then lives in the inbox. */
+  background?: { id: string; sessionId?: string }
 }
 
 const AUTO_REPO = 'auto: Claude finds it'
@@ -35,7 +40,29 @@ export function App() {
   const [runs, setRuns] = useState<RunSummary[]>([])
   // 'inbox' (home), null (chat), 'form', 'setup', or a run id.
   const [selected, setSelected] = useState<string | null>('inbox')
+  // The inbox item to show when a background run hands over to its Claude session.
+  const [focusKey, setFocusKey] = useState<{ key: string; at: number } | null>(null)
+  const openSession = useCallback((sessionId: string) => {
+    setFocusKey({ key: `claude:${sessionId}`, at: Date.now() })
+    setSelected('inbox')
+  }, [])
   const inbox = useInbox()
+  const reviews = useReviews()
+  const todo = useTodo()
+  // Tickets you could pick up now: in progress or to do (not backlog).
+  const todoCount = todo.data?.items.filter((i) => i.state.type === 'started' || i.state.type === 'unstarted').length ?? 0
+  const wide = selected === 'inbox' || selected === 'reviews' || selected === 'todo'
+  // MR and ticket refs in any rendered text resolve against every URL valet has seen.
+  const reviewUrls = useMemo(() => reviews.data?.items.map((m) => m.url) ?? [], [reviews.data])
+  const linkCtx = useMemo(
+    () =>
+      buildLinkContext(
+        // Your Linear tickets come first, so their workspace wins for ticket links.
+        [...(todo.data?.items.map((t) => t.url) ?? []), ...(inbox.data?.items.flatMap((i) => i.links.map((l) => l.href)) ?? []), ...reviewUrls],
+        inbox.data?.items.flatMap((i) => [i.intent ?? '', i.detail]) ?? [],
+      ),
+    [inbox.data, reviewUrls, todo.data],
+  )
   const [setup, setSetup] = useState<SetupData | null>(null)
 
   const refresh = useCallback(() => api<RunSummary[]>('/api/runs').then(setRuns).catch(() => {}), [])
@@ -55,7 +82,7 @@ export function App() {
   }, [refresh, live])
 
   return (
-    <div className={`layout ${selected === 'inbox' ? 'slim' : ''}`}>
+    <div className={`layout ${wide ? 'slim' : ''}`}>
       <aside>
         <h1>
           valet <span>hand over a ticket, get back an MR</span>
@@ -63,14 +90,20 @@ export function App() {
         <button className={`new ${selected === 'inbox' ? 'on' : ''}`} onClick={() => setSelected('inbox')}>
           Inbox{inbox.data?.needsYou ? <span className="badge">{inbox.data.needsYou}</span> : null}
         </button>
+        <button className={`new ${selected === 'todo' ? 'on' : ''}`} onClick={() => setSelected('todo')}>
+          My Todo{todoCount ? <span className="badge quiet">{todoCount}</span> : null}
+        </button>
+        <button className={`new ${selected === 'reviews' ? 'on' : ''}`} onClick={() => setSelected('reviews')}>
+          Reviews{reviews.data?.needsYou ? <span className="badge">{reviews.data.needsYou}</span> : null}
+        </button>
         <button className={`new ${selected === null ? 'on' : ''}`} onClick={() => setSelected(null)}>
           New task
         </button>
         <button className={`settings-link ${selected === 'setup' ? 'on' : ''} ${setupWarn ? 'warn' : ''}`} onClick={() => setSelected('setup')}>
           ⚙ Setup{setupWarn ? ': needs attention' : ''}
         </button>
-        {/* On the inbox the runs are already in the list, so the sidebar shrinks to give the panes room. */}
-        {selected !== 'inbox' && <ul className="runs">
+        {/* On the two-pane screens the sidebar shrinks to give the panes room (runs are in the inbox). */}
+        {!wide && <ul className="runs">
           {runs.map((r) => (
             <li key={r.id} className={r.id === selected ? 'active' : ''} onClick={() => setSelected(r.id)}>
               <span className={`dot ${r.status}`} />
@@ -86,10 +119,15 @@ export function App() {
         </ul>}
       </aside>
       <main>
+        <LinkCtx.Provider value={linkCtx}>
         {selected === 'setup' ? (
           setup && <SetupView data={setup} onChange={loadSetup} />
+        ) : selected === 'todo' ? (
+          <TodoView data={todo.data} onData={todo.set} onOpenRun={setSelected} />
+        ) : selected === 'reviews' ? (
+          <ReviewsView data={reviews.data} onData={reviews.set} onOpenRun={setSelected} />
         ) : selected === 'inbox' ? (
-          <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} />} />
+          <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} onOpenSession={openSession} />} extraUrls={reviewUrls} focusKey={focusKey} />
         ) : selected === 'form' ? (
           <NewRun
             setup={setup}
@@ -99,10 +137,11 @@ export function App() {
             }}
           />
         ) : selected ? (
-          <RunView key={selected} id={selected} onChange={refresh} />
+          <RunView key={selected} id={selected} onChange={refresh} onOpenSession={openSession} />
         ) : (
           <ChatView setup={setup} runs={runs} onOpenRun={setSelected} onOpenForm={() => setSelected('form')} onRunsChanged={refresh} />
         )}
+        </LinkCtx.Provider>
       </main>
     </div>
   )
@@ -199,7 +238,7 @@ function NewRun({ setup, onStarted }: { setup: SetupData | null; onStarted: (id:
   )
 }
 
-export function RunView({ id, onChange }: { id: string; onChange: () => void }) {
+export function RunView({ id, onChange, onOpenSession }: { id: string; onChange: () => void; onOpenSession?: (sessionId: string) => void }) {
   const [run, setRun] = useState<RunSummary & { result?: string } | null>(null)
   const [events, setEvents] = useState<RunEvent[]>([])
   const [showTools, setShowTools] = useState(false)
@@ -227,12 +266,31 @@ export function RunView({ id, onChange }: { id: string; onChange: () => void }) 
     return () => es.close()
   }, [id, onChange, conn])
 
+  // A background run lives in the inbox as its Claude session: go there once it has started.
+  const bgSession = run?.background?.sessionId
+  useEffect(() => {
+    if (bgSession && onOpenSession) onOpenSession(bgSession)
+  }, [bgSession, onOpenSession])
+
   // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call it as a cleanup.
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [events.length])
 
   if (!run) return <div className="loading">Loading...</div>
+  if (run.background && onOpenSession) {
+    return (
+      <div className="loading">
+        <p>Starting "{run.title}" as a Claude background session...</p>
+        <p className="muted small">It opens in the inbox in a few seconds; reply to it there.</p>
+        <ul className="muted small">
+          {events.filter((e) => e.type === 'status').map((e, n) => (
+            <li key={n}>{e.text}</li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
 
   async function stop() {
     await api(`/api/runs/${id}/stop`, { method: 'POST' }).catch(() => {})
@@ -289,7 +347,8 @@ export function RunView({ id, onChange }: { id: string; onChange: () => void }) 
         {run.status === 'queued' && <div className="ev status"><pre>Waiting for a free slot (runs start as others finish).</pre></div>}
         {visible.map((e, i) => (
           <div key={i} className={`ev ${e.type === 'result' && !finalResults.has(i) ? 'text' : e.type}`}>
-            <pre>{e.text}</pre>
+            {/* Claude's words and your replies are markdown; tool calls, output and status stay monospace. */}
+            {e.type === 'text' || e.type === 'result' || e.type === 'user' ? <Markdown text={e.text} /> : <pre>{e.text}</pre>}
           </div>
         ))}
         <div ref={bottom} />

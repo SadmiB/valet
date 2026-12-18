@@ -20,6 +20,21 @@ export interface RunInput {
   /** Optional everywhere: without it, Claude finds the repo. */
   repo?: string
   task?: string
+  /** Claude model alias (fable, opus, sonnet, haiku) or full name; default: your Claude Code default. */
+  model?: string
+  /** Effort level: low, medium, high, xhigh, max; default: your Claude Code default. */
+  effort?: string
+  /** Extra context handed to Claude with the prompt, e.g. the ticket as valet fetched it. */
+  context?: string
+}
+
+export const MODELS = ['fable', 'opus', 'sonnet', 'haiku'] as const
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** Checks model and effort so a typo fails before a run starts. */
+export function checkModelEffort(input: RunInput): void {
+  if (input.model && !(MODELS as readonly string[]).includes(input.model) && !/^claude-[\w.-]+$/.test(input.model)) throw new Error(`Unknown model: ${input.model}`)
+  if (input.effort && !(EFFORTS as readonly string[]).includes(input.effort)) throw new Error(`Unknown effort: ${input.effort}`)
 }
 
 export interface PreparedRun {
@@ -77,6 +92,10 @@ export function prepare(input: RunInput): PreparedRun {
       const args: Record<string, unknown> = { ticket, workspace: WORKSPACE }
       if (repo) args.repo = repo
       if (input.dryRun) args.dryRun = true
+      if (input.context?.trim()) {
+        args.ticketText = input.context.trim()
+        args.tracker = 'linear'
+      }
       return {
         title: `Ship ${ticket}${repo ? ` in ${path.basename(repo)}` : ''}${input.dryRun ? ' (dry run)' : ''}`,
         cwd: repo ?? WORKSPACE,
@@ -93,6 +112,7 @@ export function prepare(input: RunInput): PreparedRun {
         prompt: [
           task,
           '',
+          input.context?.trim() ? `Context, fetched by valet just before this run:\n<<<CONTEXT\n${input.context.trim().slice(0, 20000)}\nCONTEXT>>>\n` : '',
           repo ? '' : FIND_REPO,
           'Keep the change small. Do not push, merge or post anything; finish with a short summary of what changed.',
         ]

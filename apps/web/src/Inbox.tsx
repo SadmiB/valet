@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
+import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
 
@@ -19,12 +20,21 @@ export interface InboxItem {
   runId?: string
   can: { reply: boolean; stop: boolean; forReal: boolean }
   replyNote?: string
+  project?: string
+  domain?: string
+  domainSource?: 'manual' | 'auto'
+  fromRun?: string
 }
 
 export interface InboxData {
   items: InboxItem[]
   needsYou: number
+  domains?: string[]
+  sortingDomains?: boolean
+  domainError?: string | null
 }
+
+type GroupBy = 'domain' | 'project' | 'status'
 
 const STATE_LABEL: Record<InboxState, string> = {
   blocked: 'Waiting on you',
@@ -90,28 +100,95 @@ export function useInbox(): { data: InboxData | null; set: (d: InboxData) => voi
 
 type RenderRun = (runId: string) => React.ReactNode
 
+// GitLab MR links get a Review button (review-mr supports GitLab only for now).
+const MR_LINK = /\/-\/merge_requests\/\d+/
+
+const GROUP_KEY = 'valet.inboxGroup'
+const NO_PROJECT = '\u0000none'
+
+/**
+ * Groups items by project, keeping their priority order inside each group. Projects with the
+ * the busiest come first, then the most waiting on you, then the most recent; "No project" is last.
+ */
+function groupItems(items: InboxItem[], by: (i: InboxItem) => string | undefined): { name: string; items: InboxItem[] }[] {
+  const map = new Map<string, InboxItem[]>()
+  for (const i of items) {
+    const k = by(i) ?? NO_PROJECT
+    map.set(k, [...(map.get(k) ?? []), i])
+  }
+  // Groups with working sessions first, then the most waiting on you, then the most recent.
+  const score = (xs: InboxItem[]) => [
+    xs.filter((i) => i.state === 'working' || i.state === 'queued').length,
+    xs.filter((i) => i.needsYou).length,
+    xs.reduce((m, i) => (i.updatedAt > m ? i.updatedAt : m), ''),
+  ] as const
+  return [...map.entries()]
+    .map(([name, xs]) => ({ name, items: xs, s: score(xs) }))
+    .sort((a, b) =>
+      a.name === NO_PROJECT ? 1 : b.name === NO_PROJECT ? -1 : b.s[0] - a.s[0] || b.s[1] - a.s[1] || b.s[2].localeCompare(a.s[2]),
+    )
+    .map(({ name, items }) => ({ name, items }))
+}
+
 export function InboxView({
   data,
   onData,
   onOpenRun,
   renderRun,
+  extraUrls = [],
+  focusKey,
 }: {
   data: InboxData | null
   onData: (d: InboxData) => void
   onOpenRun: (id: string) => void
   /** Renders a valet run's page inside the detail pane. */
   renderRun: RenderRun
+  /** More known MR URLs (e.g. from Reviews), so more "repo!123" refs can be linked. */
+  extraUrls?: string[]
+  /** Select this item (e.g. a session a run just started); "at" makes the same key selectable again. */
+  focusKey?: { key: string; at: number } | null
 }) {
+  // Links in the detail pane resolve against every URL seen across sessions and reviews.
+  const linkCtx = useMemo(
+    () =>
+      buildLinkContext(
+        [...(data?.items.flatMap((i) => i.links.map((l) => l.href)) ?? []), ...extraUrls],
+        data?.items.flatMap((i) => [i.intent ?? '', i.detail]) ?? [],
+      ),
+    [data, extraUrls],
+  )
   const [perm, setPerm] = useState<string>('Notification' in window ? Notification.permission : 'unsupported')
   const [showRest, setShowRest] = useState(false)
   // Selection is by key, so it survives the list re-sorting on every refresh.
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(focusKey?.key ?? null)
+  useEffect(() => {
+    if (focusKey) setSelectedKey(focusKey.key)
+  }, [focusKey])
   const [replyTick, setReplyTick] = useState(0)
+
+  const [groupBy, setGroupBy] = useState<GroupBy>(() => {
+    const saved = localStorage.getItem(GROUP_KEY)
+    return saved === 'status' || saved === 'project' ? saved : 'domain'
+  })
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
   const need = data?.items.filter((i) => i.needsYou) ?? []
   const working = data?.items.filter((i) => !i.needsYou && (i.state === 'working' || i.state === 'queued')) ?? []
   const rest = data?.items.filter((i) => !i.needsYou && i.state !== 'working' && i.state !== 'queued') ?? []
-  const visible = [...need, ...working, ...(showRest ? rest : [])]
+  // Working first, then what needs you: grouped views keep this order inside each group.
+  const shown = [...working, ...need, ...(showRest ? rest : [])]
+  // Valet runs titled "Review <MR URL>" that are still going, so the button opens them instead of starting another.
+  const reviewing = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const r of data?.items ?? []) {
+      const run = r.runId ?? r.fromRun
+      if (run && (r.state === 'working' || r.state === 'queued') && r.title.startsWith('Review ')) map[r.title.slice(7)] = run
+    }
+    return map
+  }, [data])
+  const projects = groupBy === 'status' ? [] : groupItems(shown, (i) => (groupBy === 'domain' ? i.domain : i.project))
+  // Keyboard order follows what is on screen.
+  const visible = groupBy !== 'status' ? projects.flatMap((g) => (collapsed.has(g.name) ? [] : g.items)) : shown
   const selected = data?.items.find((i) => i.key === selectedKey) ?? visible[0] ?? null
 
   const post = (url: string, body: unknown) => api<InboxData>(url, { method: 'POST', body: JSON.stringify(body) }).then(onData)
@@ -142,7 +219,23 @@ export function InboxView({
 
   if (!data) return <div className="inbox muted">Loading sessions...</div>
 
-  const row = (i: InboxItem) => <Row key={i.key} item={i} selected={i.key === selected?.key} onSelect={() => setSelectedKey(i.key)} />
+  const row = (i: InboxItem) => (
+    <Row key={i.key} item={i} tag={groupBy === 'status' ? (i.domain ?? i.project) : groupBy === 'project' ? i.domain : i.project} selected={i.key === selected?.key} onSelect={() => setSelectedKey(i.key)} />
+  )
+  const renameGroup = (name: string) => {
+    const to = prompt(`Rename the domain "${name}" to:`, name)
+    if (to && to.trim() && to.trim() !== name) post('/api/inbox/domains/rename', { from: name, to })
+  }
+  const pickGroup = (g: GroupBy) => {
+    setGroupBy(g)
+    localStorage.setItem(GROUP_KEY, g)
+  }
+  const toggleProject = (name: string) =>
+    setCollapsed((c) => {
+      const n = new Set(c)
+      n.has(name) ? n.delete(name) : n.add(name)
+      return n
+    })
 
   return (
     <div className="inbox">
@@ -169,18 +262,65 @@ export function InboxView({
         </div>
       </header>
 
+      <LinkCtx.Provider value={linkCtx}>
       <div className="inbox-split">
         <div className="inbox-list">
-          {need.length > 0 && <h3 className="inbox-sep">Needs you ({need.length})</h3>}
-          {need.map(row)}
-          {working.length > 0 && <h3 className="inbox-sep">Working ({working.length})</h3>}
-          {working.map(row)}
+          <div className="group-toggle">
+            Group by
+            {(['domain', 'project', 'status'] as GroupBy[]).map((g) => (
+              <button key={g} className={groupBy === g ? 'on' : ''} onClick={() => pickGroup(g)}>
+                {g}
+              </button>
+            ))}
+            {groupBy === 'domain' && (
+              <button
+                className="resort"
+                title="Let the model sort every session again. Sessions you moved by hand stay where you put them."
+                disabled={data.sortingDomains}
+                onClick={() => confirm('Sort all sessions into domains again? Sessions you moved by hand stay put.') && post('/api/inbox/domains/resort', {})}
+              >
+                {data.sortingDomains ? 'sorting...' : 're-sort'}
+              </button>
+            )}
+          </div>
+          {groupBy === 'domain' && data.domainError && <div className="error small">{data.domainError}</div>}
+          {groupBy !== 'status' ? (
+            projects.map((g) => {
+              const n = g.items.filter((i) => i.needsYou).length
+              const w = g.items.filter((i) => i.state === 'working' || i.state === 'queued').length
+              const label = g.name !== NO_PROJECT ? g.name : groupBy === 'domain' ? (data.sortingDomains ? 'Sorting into domains...' : 'Not sorted yet') : 'No project'
+              return (
+                <div key={g.name} className="project-group">
+                  <div className="project-head">
+                    <button className="project-name" onClick={() => toggleProject(g.name)}>
+                      {collapsed.has(g.name) ? '▸' : '▾'} {label}
+                    </button>
+                    {groupBy === 'domain' && g.name !== NO_PROJECT && (
+                      <button className="rename" title="Rename this domain" onClick={() => renameGroup(g.name)}>
+                        ✎
+                      </button>
+                    )}
+                    <span className="meta">{[n ? `${n} need you` : '', w ? `${w} working` : '', !n && !w ? `${g.items.length} dealt with` : ''].filter(Boolean).join(' · ')}</span>
+                  </div>
+                  {!collapsed.has(g.name) && g.items.map(row)}
+                </div>
+              )
+            })
+          ) : (
+            <>
+              {working.length > 0 && <h3 className="inbox-sep">Working ({working.length})</h3>}
+              {working.map(row)}
+              {need.length > 0 && <h3 className="inbox-sep">Needs you ({need.length})</h3>}
+              {need.map(row)}
+              {showRest && rest.length > 0 && <h3 className="inbox-sep">Dealt with ({rest.length})</h3>}
+              {showRest && rest.map(row)}
+            </>
+          )}
           {rest.length > 0 && (
             <button className="link inbox-sep" onClick={() => setShowRest((s) => !s)}>
               {showRest ? 'Hide' : 'Show'} {rest.length} dealt with
             </button>
           )}
-          {showRest && rest.map(row)}
           {!data.items.length && <p className="muted small">No sessions yet.</p>}
         </div>
 
@@ -195,17 +335,21 @@ export function InboxView({
               renderRun={renderRun}
               onDismiss={() => dismiss([selected])}
               onRestore={() => post('/api/inbox/restore', { key: selected.key })}
+              domains={data.domains ?? []}
+              reviewing={reviewing}
+              onMove={(domain) => post('/api/inbox/domain', { key: selected.key, domain })}
             />
           ) : (
             <div className="muted inbox-empty">Pick an item on the left.</div>
           )}
         </div>
       </div>
+      </LinkCtx.Provider>
     </div>
   )
 }
 
-function Row({ item: i, selected, onSelect }: { item: InboxItem; selected: boolean; onSelect: () => void }) {
+function Row({ item: i, selected, tag, onSelect }: { item: InboxItem; selected: boolean; tag?: string; onSelect: () => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
@@ -214,7 +358,10 @@ function Row({ item: i, selected, onSelect }: { item: InboxItem; selected: boole
     <button ref={ref} className={`inbox-row ${i.state} ${selected ? 'selected' : ''} ${i.needsYou ? 'unread' : ''}`} onClick={onSelect}>
       <div className="inbox-row-top">
         <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
-        <span className="meta">{ago(i.updatedAt)}</span>
+        <span className="meta">
+          {tag ? `${tag} · ` : ''}
+          {ago(i.updatedAt)}
+        </span>
       </div>
       <div className="title">{i.title}</div>
       {i.detail && <div className="inbox-row-detail">{i.detail}</div>}
@@ -230,6 +377,9 @@ function Detail({
   renderRun,
   onDismiss,
   onRestore,
+  domains,
+  onMove,
+  reviewing,
 }: {
   item: InboxItem
   replyTick: number
@@ -238,8 +388,11 @@ function Detail({
   renderRun: RenderRun
   onDismiss: () => void
   onRestore: () => void
+  domains: string[]
+  onMove: (domain: string) => void
+  /** MR URL -> run id of a review of it that is still going. */
+  reviewing: Record<string, string>
 }) {
-  const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -260,6 +413,31 @@ function Detail({
 
   // A valet run's page has its own title, status and stop button: the bar then only adds inbox actions.
   const isRun = !!i.runId
+  const NEW = '\u0000new'
+  const domainPicker = (
+    <label className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
+      Domain
+      <select
+        value={i.domain ?? ''}
+        onChange={(e) => {
+          const v = e.target.value
+          if (v === NEW) {
+            const name = prompt('New domain name:')
+            if (name?.trim()) onMove(name)
+          } else if (v) onMove(v)
+        }}
+      >
+        {!i.domain && <option value="">Not sorted yet</option>}
+        {domains.map((d) => (
+          <option key={d} value={d}>
+            {d}
+          </option>
+        ))}
+        <option value={NEW}>New domain...</option>
+      </select>
+      {i.domainSource === 'auto' && <span className="meta">suggested</span>}
+    </label>
+  )
   const bar = (
     <div className={`detail-bar ${isRun ? 'slim' : ''}`}>
       {!isRun && (
@@ -275,11 +453,37 @@ function Detail({
         </>
       )}
       <div className="row inbox-actions">
-        {i.links.map((l) => (
-          <a key={l.href} className="chip-link" href={l.href} target="_blank" rel="noreferrer">
-            {l.label}
-          </a>
-        ))}
+        {domainPicker}
+        {i.links.map((l) =>
+          MR_LINK.test(l.href) ? (
+            // An MR this session opened: open it, or review it with the review-mr workflow.
+            <span key={l.href} className="mr-chip">
+              <a href={l.href} target="_blank" rel="noreferrer">
+                {l.label}
+              </a>
+              {reviewing[l.href] ? (
+                <button title="A review of this MR is running: open it" onClick={() => onOpenRun(reviewing[l.href])}>
+                  Reviewing...
+                </button>
+              ) : (
+                <button
+                  disabled={!!busy}
+                  title="Runs the review-mr workflow on this MR. Findings stay in valet: nothing is posted to GitLab."
+                  onClick={async () => {
+                    const res = await act(`review:${l.href}`, '/api/runs', { kind: 'review', mr: l.href })
+                    if (res?.id) onOpenRun(res.id)
+                  }}
+                >
+                  {busy === `review:${l.href}` ? 'Starting...' : 'Review'}
+                </button>
+              )}
+            </span>
+          ) : (
+            <a key={l.href} className="chip-link" href={l.href} target="_blank" rel="noreferrer">
+              {l.label}
+            </a>
+          ),
+        )}
         {i.can.forReal && (
           <button
             className="ghost primary"
@@ -302,16 +506,17 @@ function Detail({
             {busy === 'stop' ? 'Stopping...' : 'Stop'}
           </button>
         )}
-        {i.open && (
+        {i.source === 'background' && i.state !== 'working' && (
           <button
             className="ghost"
-            title="Copy the command that opens this session in a terminal"
-            onClick={() => {
-              navigator.clipboard?.writeText(i.open!)
-              setCopied(true)
-            }}
+            disabled={!!busy}
+            title="Remove the session from Claude's list and delete its worktree if that is safe. Its conversation is kept."
+            onClick={() =>
+              confirm(`Remove "${i.title}"?\n\nClaude takes it off its session list and deletes its worktree if that is safe (no unpushed work). The conversation itself is kept.`) &&
+              act('remove', '/api/inbox/remove', { key: i.key })
+            }
           >
-            {copied ? 'Copied' : <code>{i.open}</code>}
+            {busy === 'remove' ? 'Removing...' : 'Remove'}
           </button>
         )}
         <span className="grow" />
@@ -345,16 +550,7 @@ function Detail({
   return (
     <div className="detail">
       {bar}
-      {i.source === 'background' ? (
-        <SessionHistory item={i} replyTick={replyTick} busy={busy} onReply={(message) => act('reply', '/api/inbox/reply', { key: i.key, message })} />
-      ) : (
-        <div className="detail-body">
-          <p>{i.detail}</p>
-          <p className="muted small">
-            Terminal sessions only report whether they are busy, so valet can't show their messages or answer them. Open it with the command above.
-          </p>
-        </div>
-      )}
+      <SessionHistory item={i} replyTick={replyTick} busy={busy} onReply={(message, interrupt) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt })} />
     </div>
   )
 }
@@ -368,31 +564,53 @@ function SessionHistory({
   item: InboxItem
   replyTick: number
   busy: string
-  onReply: (message: string) => Promise<any>
+  onReply: (message: string, interrupt?: boolean) => Promise<any>
 }) {
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null)
+  const [convo, setConvo] = useState<Conversation | null>(null)
   const [text, setText] = useState('')
   const [sent, setSent] = useState<string | null>(null)
-  const bottom = useRef<HTMLDivElement>(null)
+  const [showAll, setShowAll] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
 
-  // Reload whenever the session has something new (its sig changes).
+  // Reload whenever the session has something new (its sig changes), and every 10 s while it works.
   useEffect(() => {
-    api<{ entries: HistoryEntry[] }>(`/api/inbox/history?key=${encodeURIComponent(i.key)}`)
-      .then((h) => setEntries(h.entries))
-      .catch(() => setEntries([]))
-  }, [i.key, i.sig])
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' })
-  }, [entries?.length, sent])
+    let stop = false
+    const load = () =>
+      api<{ entries: HistoryEntry[]; conversation?: Conversation }>(`/api/inbox/history?key=${encodeURIComponent(i.key)}`)
+        .then((h) => {
+          if (stop) return
+          setEntries(h.entries)
+          setConvo(h.conversation ?? null)
+        })
+        .catch(() => !stop && setEntries([]))
+    load()
+    const timer = i.state === 'working' ? setInterval(load, 10_000) : undefined
+    return () => {
+      stop = true
+      clearInterval(timer)
+    }
+  }, [i.key, i.sig, i.state])
   useEffect(() => {
     if (replyTick) box.current?.focus()
   }, [replyTick])
 
+  const turns = convo?.turns ?? []
+  const lastClaude = [...turns].reverse().find((t) => t.role === 'claude' && t.text)
+  // The session's own end-of-turn message, else the last thing Claude wrote.
+  const latest = entries?.length ? entries[entries.length - 1] : lastClaude ? { at: lastClaude.at, state: '', text: lastClaude.text } : null
+  const asks = useMemo(() => (latest && i.state !== 'working' ? extractAsks(latest.text) : []), [latest, i.state])
+  const SHOWN = 8
+  const visibleTurns = showAll ? turns : turns.slice(-SHOWN)
+  const hidden = turns.length - visibleTurns.length + (convo?.earlier ?? 0)
+  // While it works, a reply has to interrupt it: stop, then continue with your message.
+  const interrupting = !i.can.reply && i.can.stop && i.state === 'working' && i.source === 'background'
+
   async function send() {
     const message = text.trim()
     if (!message) return
-    const res = await onReply(message)
+    if (interrupting && !confirm('It is still working. Stop it now and continue with your message? What it was doing is kept in the conversation.')) return
+    const res = await onReply(message, interrupting)
     if (res) {
       setSent(message)
       setText('')
@@ -401,37 +619,75 @@ function SessionHistory({
 
   return (
     <>
-      <div className="detail-body">
-        {i.intent && (
-          <div className="bubble user">
-            <div className="meta">You asked</div>
-            {i.intent}
-          </div>
-        )}
-        {entries === null && <p className="muted small">Loading messages...</p>}
-        {entries?.length === 0 && <p className="muted small">No messages recorded for this session yet. Last status: {i.detail || 'none'}</p>}
-        {entries?.map((e, n) => (
-          <div key={n} className="history-entry">
-            <div className="meta">{ago(e.at)}</div>
-            <div className="history-text">{e.text}</div>
-          </div>
-        ))}
-        {i.state === 'working' && <p className="muted small">Working: {i.detail}</p>}
+      <div className="detail-body reading">
+        {/* One line on where it stands, in the session's own words. */}
+        <div className={`status-line ${i.state}`}>
+          <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
+          <Markdown text={i.detail || 'No status reported.'} className="inline" />
+        </div>
+
         {sent && (
-          <div className="bubble user">
-            <div className="meta">You replied</div>
-            {sent}
+          <div className="card you">
+            <div className="card-label">You replied · just now</div>
+            <Markdown text={sent} />
           </div>
         )}
-        <div ref={bottom} />
+
+        {entries === null && <p className="muted small">Loading the conversation...</p>}
+        {latest && asks.length > 0 && (
+          <div className="card decide">
+            <div className="card-label">Needs your decision</div>
+            {asks.map((a, n) => (
+              <Markdown key={n} text={a} />
+            ))}
+          </div>
+        )}
+        {latest && (
+          <div className="card latest">
+            <div className="card-label">Latest update · {ago(latest.at)}</div>
+            <Markdown text={latest.text} />
+          </div>
+        )}
+        {entries !== null && !latest && <p className="muted small">No messages recorded for this session yet.</p>}
+
+        {/* Without a transcript, at least show what was asked. */}
+        {!turns.length && i.intent && (
+          <div className="card asked">
+            <div className="card-label">You asked</div>
+            <Markdown text={i.intent} />
+          </div>
+        )}
+
+        {turns.length > 0 && (
+          <div className="convo">
+            <div className="convo-head">
+              <span className="card-label">Conversation</span>
+              {hidden > 0 && !showAll && (
+                <button className="link" onClick={() => setShowAll(true)}>
+                  Show {turns.length - visibleTurns.length > 0 ? `${turns.length - visibleTurns.length} earlier` : 'more'}
+                </button>
+              )}
+              {showAll && (
+                <button className="link" onClick={() => setShowAll(false)}>
+                  Show only the last {SHOWN}
+                </button>
+              )}
+            </div>
+            {showAll && (convo?.earlier ?? 0) > 0 && <p className="muted small">{convo!.earlier} older turns are not shown.</p>}
+            {visibleTurns.map((t, n) => (
+              <TurnView key={`${t.at}${n}`} turn={t} />
+            ))}
+            {i.state === 'working' && <p className="muted small convo-working">● Working: {i.detail || 'busy'}</p>}
+          </div>
+        )}
       </div>
       <div className="detail-reply">
-        {i.can.reply ? (
+        {i.can.reply || interrupting ? (
           <>
             <textarea
               ref={box}
               rows={3}
-              placeholder="Reply to this session. Ctrl+Enter sends."
+              placeholder={interrupting ? 'It is working. Write to stop it and continue with your message. Ctrl+Enter sends.' : 'Reply to this session. Ctrl+Enter sends.'}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
@@ -441,9 +697,9 @@ function SessionHistory({
             />
             <div className="row">
               <button className="go" disabled={!!busy || !text.trim()} onClick={send}>
-                {busy === 'reply' ? 'Sending...' : 'Send reply'}
+                {busy === 'reply' ? 'Sending...' : interrupting ? 'Stop and send' : 'Send reply'}
               </button>
-              <span className="meta">Continues this session in the background with your message.</span>
+              <span className="meta">{interrupting ? 'Stops what it is doing, then continues the same session with your message.' : 'Continues this session in the background with your message.'}</span>
             </div>
           </>
         ) : (
@@ -458,4 +714,41 @@ interface HistoryEntry {
   at: string
   state: string
   text: string
+}
+
+interface Turn {
+  role: 'you' | 'claude'
+  at: string
+  text: string
+  tools: { name: string; summary: string }[]
+}
+
+interface Conversation {
+  turns: Turn[]
+  earlier: number
+  found: boolean
+}
+
+/** One turn: your message, or what Claude said with the actions it took folded away. */
+function TurnView({ turn: t }: { turn: Turn }) {
+  return (
+    <div className={`turn ${t.role}`}>
+      <div className="turn-label">
+        {t.role === 'you' ? 'You' : 'Claude'} · {t.at ? ago(t.at) : ''}
+      </div>
+      {t.text && <Markdown text={t.text} />}
+      {t.tools.length > 0 && (
+        <details className="turn-tools">
+          <summary>
+            {t.tools.length} action{t.tools.length > 1 ? 's' : ''}: {[...new Set(t.tools.map((x) => x.name.replace(/^mcp__(claude_ai_)?/, '').split('__')[0]))].slice(0, 5).join(', ')}
+          </summary>
+          <ul>
+            {t.tools.map((x, n) => (
+              <li key={n}>{x.summary}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  )
 }

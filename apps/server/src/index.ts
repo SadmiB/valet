@@ -11,7 +11,10 @@ import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } 
 import { cancelPlan, clearChat, listChat, PlanError, postMessage, startPlan } from './chat.ts'
 import type { PlanItem } from './classify.ts'
 import { listRepos } from './repos.ts'
-import { dismiss, forReal, history, listInbox, reply, restore, stop } from './inbox.ts'
+import { dismiss, forReal, history, listInbox, remove, reply, restore, stop } from './inbox.ts'
+import { approve, getReviews, merge, refresh, unapprove } from './reviews.ts'
+import { renameDomain, resetAuto, setDomain } from './domains.ts'
+import { clearKey, getTodo, refresh as refreshTodo, setKey, ticketDetail, ticketText, type Mode } from './linear.ts'
 
 const PORT = Number(process.env.VALET_PORT ?? 4317)
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1)(:\d+)?$/
@@ -80,8 +83,18 @@ app.get('/api/inbox/history', async (c) => {
 // Actions on a session. Each one is something you clicked: valet never acts on a session by itself.
 app.post('/api/inbox/reply', async (c) => {
   try {
-    const { key, message } = (await c.req.json()) as { key?: string; message?: string }
-    await reply(key ?? '', message ?? '')
+    const { key, message, interrupt } = (await c.req.json()) as { key?: string; message?: string; interrupt?: boolean }
+    await reply(key ?? '', message ?? '', interrupt === true)
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/remove', async (c) => {
+  try {
+    const { key } = (await c.req.json()) as { key?: string }
+    await remove(key ?? '')
     return c.json(await listInbox())
   } catch (err) {
     return fail(c, err)
@@ -105,6 +118,115 @@ app.post('/api/inbox/for-real', async (c) => {
   } catch (err) {
     return fail(c, err)
   }
+})
+
+// --- Reviews: open MRs where you are a reviewer -----------------------------
+
+app.get('/api/reviews', (c) => c.json(getReviews()))
+
+app.post('/api/reviews/refresh', async (c) => {
+  await refresh()
+  return c.json(getReviews())
+})
+
+// --- My Todo: Linear issues assigned to you ------------------------------------------
+
+app.get('/api/todo', async (c) => c.json(await getTodo()))
+
+app.post('/api/todo/refresh', async (c) => {
+  await refreshTodo()
+  return c.json(await getTodo())
+})
+
+app.get('/api/todo/:id/detail', async (c) => {
+  try {
+    return c.json(await ticketDetail(c.req.param('id')))
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+// The key goes to the system keyring, never to valet's files.
+app.post('/api/todo/key', async (c) => {
+  try {
+    const { key } = (await c.req.json()) as { key?: string }
+    const me = await setKey(key ?? '')
+    return c.json({ ok: true, ...me })
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.delete('/api/todo/key', async (c) => {
+  await clearKey()
+  return c.json({ ok: true })
+})
+
+/** Starts work on a ticket: ship (draft MR), plan (ship dry run) or investigate (read-only). */
+app.post('/api/todo/start', async (c) => {
+  try {
+    const { identifier, mode, model, effort, repo } = (await c.req.json()) as { identifier?: string; mode?: Mode; model?: string; effort?: string; repo?: string }
+    if (!identifier) return c.json({ error: 'identifier is required' }, 400)
+    const context = await ticketText(identifier)
+    const common = { model: model || undefined, effort: effort || undefined, repo: repo || undefined, context }
+    const input: RunInput =
+      mode === 'investigate'
+        ? {
+            ...common,
+            kind: 'task',
+            task: [
+              `Investigate ${identifier}: ${context.split('\n')[0].replace(/^# [^:]+: /, '')}`,
+              'Read the ticket below, find the repo(s) and code it concerns, and report: what is asked, where it lives in the code, options with trade-offs, a recommended plan with an estimate, and open questions for the ticket owner.',
+              'This is read-only: do not change files, push, or post anything to Linear or GitLab.',
+            ].join('\n'),
+          }
+        : { ...common, kind: 'ship', ticket: identifier, dryRun: mode === 'plan' }
+    const run = startRun(input)
+    return c.json({ id: run.id }, 201)
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+// Approve, revoke or merge on GitLab. The UI confirms first; each is pinned to the commit you saw.
+app.post('/api/reviews/:action{approve|unapprove|merge}', async (c) => {
+  try {
+    const { key } = (await c.req.json()) as { key?: string }
+    if (!key) return c.json({ error: 'key is required' }, 400)
+    const action = c.req.param('action')
+    const done = action === 'approve' ? await approve(key) : action === 'unapprove' ? await unapprove(key) : await merge(key)
+    return c.json({ ...getReviews(), done: done ?? action })
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+// Domains: move a session, rename a domain, or let the model sort everything again.
+app.post('/api/inbox/domain', async (c) => {
+  try {
+    const { key, domain } = (await c.req.json()) as { key?: string; domain?: string }
+    if (!key) return c.json({ error: 'key is required' }, 400)
+    setDomain(key, domain ?? '')
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/domains/rename', async (c) => {
+  try {
+    const { from, to } = (await c.req.json()) as { from?: string; to?: string }
+    if (!from) return c.json({ error: 'from is required' }, 400)
+    renameDomain(from, to ?? '')
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/domains/resort', async (c) => {
+  resetAuto()
+  return c.json(await listInbox())
 })
 
 app.post('/api/inbox/restore', async (c) => {

@@ -96,12 +96,18 @@ function trackerInfo(tracker, cr) {
 }
 
 // What DESIGN is told about the ticket source, the git host and the repo.
-const trackerHow =
+// Optional: the ticket as the caller (e.g. valet's My Todo) already fetched it, so DESIGN does
+// not depend on a tracker connector being signed in. Comments may still be missing from it.
+const TICKET_TEXT = typeof input.ticketText === 'string' ? input.ticketText.trim().slice(0, 20000) : ''
+const trackerHowBase =
   askTracker !== 'auto'
     ? trackerInfo(askTracker, 'MR/PR').fetch
     : KEY_STYLE
       ? `${TICKET} is a key-style id, so it lives in Linear or Jira. Try the Linear MCP first (ToolSearch "linear issue", get_issue and list_comments); if Linear is not reachable or has no such issue, try Jira (a Jira/Atlassian MCP via ToolSearch "jira issue", or an authenticated jira CLI). Read its description, acceptance criteria, parent/related issues and comments. Report which tracker had it in "tracker".`
       : `${TICKET} is a GitHub or GitLab issue: a URL names its host and project; "owner/repo#N" names the project; a bare "#N" is an issue of the target repo. Fetch it with gh (gh issue view) or glab (glab issue view), or their MCPs. Read its body, task-list acceptance criteria, labels, linked issues and comments. Report "github" or "gitlab" in "tracker".`
+const trackerHow = TICKET_TEXT
+  ? `The ticket was fetched from ${askTracker !== 'auto' ? trackerInfo(askTracker, 'MR/PR').name : 'its tracker'} just before this run; its content is between the markers below. Use it as the ticket. If the tracker's MCP is reachable, also read the comments and related issues there; if it is not, go on with this text and do not block on access.\n<<<TICKET\n${TICKET_TEXT}\nTICKET>>>`
+  : trackerHowBase
 const hostHow =
   askHost !== 'auto'
     ? `The git host is ${hostInfo(askHost).name}; confirm "${hostInfo(askHost).cli} auth status" succeeds.`
@@ -521,7 +527,7 @@ const ship = await agent(
 1. Push the branch (git -C ${WT} push -u origin ${plan.branch}).
 2. Create a DRAFT ${CR}: ${HOST_INFO.createDraft(plan.branch)}. Title from the ticket; description should cover what/why, the plan summary, review findings addressed, and link ${TRACKER_INFO.name} ticket ${TICKET}. Under "Testing", say exactly what ran (scoped tests, lint, type-check, terraform plan/validate) AND a "Not exercised" list: nothing was deployed, booted or applied, and name what a human still has to check (integration/e2e paths, staging behavior, migrations against real data, infra apply). End the MR description with:
    🤖 Generated with [Claude Code](https://claude.com/claude-code)
-3. ${TRACKER_INFO.update}
+3. ${TRACKER_INFO.update} If the tracker cannot be reached, do not block: put the exact comment you would have posted in your report so a human can post it.
 4. Verify gate result: tests ${reTest && reTest.passed ? 'GREEN' : 'NOT GREEN'}; ${unresolvedFindings.length} findings still open.
    - If NOT CLEAN, make the comment clearly flag what still needs a human: ${JSON.stringify([...stillFailing.map((f) => f.test), ...unresolvedFindings.map((f) => f.summary)])}.
 

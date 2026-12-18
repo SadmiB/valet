@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import { prepare, REPO_ROOT, type RunInput } from './prompts.ts'
+import { checkModelEffort, prepare, REPO_ROOT, WORKSPACE, type RunInput } from './prompts.ts'
+import { untilExit } from './cli.ts'
 
 export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
 
@@ -28,7 +29,14 @@ export interface Run {
   events: RunEvent[]
   /** The prompt to send when a queued run starts. */
   prompt?: string
+  /** Set when the run is a Claude background session: it outlives valet and shows in the inbox. */
+  background?: { id: string; sessionId?: string }
 }
+
+// "background" (default): runs are `claude --bg` sessions, managed by Claude Code itself, so they
+// survive valet restarts and you reply to them in the inbox. "headless": `claude -p` child
+// processes of valet, streamed live on the run page; they stop when valet stops.
+const RUN_MODE = process.env.VALET_RUN_MODE === 'headless' ? 'headless' : 'background'
 
 const DATA_DIR = path.join(REPO_ROOT, 'data/runs')
 mkdirSync(DATA_DIR, { recursive: true })
@@ -44,11 +52,12 @@ const procs = new Map<string, ChildProcess>()
 export const bus = new EventEmitter()
 bus.setMaxListeners(100)
 
-// Load history; anything still "running" died with the previous server.
+// Load history; a headless run still "running" died with the previous server.
 for (const f of readdirSync(DATA_DIR).filter((f) => f.endsWith('.json'))) {
   try {
     const run = JSON.parse(readFileSync(path.join(DATA_DIR, f), 'utf8')) as Run
-    if (run.status === 'running' || run.status === 'queued') run.status = 'stopped'
+    // Background runs live on in Claude Code: syncBackground() updates them from the session list.
+    if (!run.background && (run.status === 'running' || run.status === 'queued')) run.status = 'stopped'
     runs.set(run.id, run)
   } catch {
     /* skip unreadable file */
@@ -119,6 +128,7 @@ export function getRun(id: string): Run | undefined {
 }
 
 export function startRun(input: RunInput): Run {
+  checkModelEffort(input)
   const prepared = prepare(input)
   const run: Run = {
     id: randomUUID(),
@@ -131,11 +141,80 @@ export function startRun(input: RunInput): Run {
     prompt: prepared.prompt,
   }
   runs.set(run.id, run)
+  if (RUN_MODE === 'background') {
+    run.status = 'running'
+    push(run, 'status', 'Starting a Claude background session')
+    save(run)
+    void startBackground(run)
+    return run
+  }
   queue.push(run.id)
   push(run, 'status', 'Queued')
   save(run)
   pump()
   return run
+}
+
+/**
+ * Starts the run as `claude --bg`. A folder you have not trusted yet is refused by Claude Code,
+ * so then it starts from the workspace (trusted) with the folder added. If --bg fails for any
+ * other reason, the run falls back to a headless run so it still happens.
+ */
+async function startBackground(run: Run): Promise<void> {
+  const name = run.title.length > 140 ? `${run.title.slice(0, 137)}...` : run.title
+  const choice = [...(run.input.model ? ['--model', run.input.model] : []), ...(run.input.effort ? ['--effort', run.input.effort] : [])]
+  const prompt = run.prompt ?? ''
+  const base = ['--bg', '--name', name, ...choice, '--permission-mode', PERMISSION_MODE]
+  try {
+    let out = await untilExit([...base, prompt.startsWith('-') ? ` ${prompt}` : prompt], run.cwd, 60_000)
+    if (/not trusted/i.test(out) && run.cwd !== WORKSPACE) {
+      push(run, 'status', `${run.cwd} is not a trusted folder yet: starting from ${WORKSPACE} with access to it`)
+      out = await untilExit([...base, '--add-dir', run.cwd, `Work in ${run.cwd}: cd into it before any file or git command.\n\n${prompt}`], WORKSPACE, 60_000)
+    }
+    const id = out.match(/backgrounded\s*·\s*([\w-]+)/i)?.[1]
+    if (!id) throw new Error(out.trim().split('\n')[0] || 'no output')
+    run.background = { id }
+    // The full session id comes from the session list, a moment after start.
+    for (let i = 0; i < 10 && !run.background.sessionId; i++) {
+      await new Promise((r) => setTimeout(r, 1000))
+      const rows = await sessionRows()
+      run.background.sessionId = rows.find((r) => r.id === id)?.sessionId
+    }
+    run.sessionId = run.background.sessionId
+    push(run, 'status', `Background session ${id} started`)
+    save(run)
+  } catch (err) {
+    push(run, 'status', `Could not start a background session (${(err as Error).message}); running it here instead`)
+    run.status = 'queued'
+    queue.push(run.id)
+    save(run)
+    pump()
+  }
+}
+
+async function sessionRows(): Promise<{ id?: string; sessionId?: string; status?: string; state?: string }[]> {
+  try {
+    const out = await untilExit(['agents', '--json', '--all'], WORKSPACE, 15_000)
+    const rows = JSON.parse(out)
+    return Array.isArray(rows) ? rows : []
+  } catch {
+    return []
+  }
+}
+
+/** Keeps background runs' status in step with the session list (called with each inbox refresh). */
+export function syncBackground(rows: { id?: string; status?: string; state?: string }[]): void {
+  for (const run of runs.values()) {
+    if (!run.background || (run.status !== 'running' && run.status !== 'done')) continue
+    const row = rows.find((r) => r.id === run.background!.id)
+    if (!row) continue
+    const next: RunStatus = row.status === 'busy' || row.state === 'working' ? 'running' : row.state === 'failed' ? 'failed' : 'done'
+    if (next !== run.status) {
+      run.status = next
+      run.endedAt = next === 'running' ? undefined : new Date().toISOString()
+      save(run)
+    }
+  }
 }
 
 const active = () => [...runs.values()].filter((r) => r.status === 'running').length
@@ -164,13 +243,16 @@ export function continueRun(id: string, message: string): Run {
 
 function spawnClaude(run: Run, promptArgs: string[]) {
   run.status = 'running'
+  // Model and effort stay the same for follow-ups, so a reply continues the run as it started.
+  const choice = [...(run.input.model ? ['--model', run.input.model] : []), ...(run.input.effort ? ['--effort', run.input.effort] : [])]
   const child = spawn(
     'claude',
-    [...promptArgs, '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none'],
+    [...promptArgs, ...choice, '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none'],
     { cwd: run.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
   )
   procs.set(run.id, child)
-  push(run, 'status', `Started (permission mode: ${PERMISSION_MODE})`)
+  const how = [run.input.model && `model ${run.input.model}`, run.input.effort && `effort ${run.input.effort}`, `permission mode ${PERMISSION_MODE}`].filter(Boolean).join(', ')
+  push(run, 'status', `Started (${how})`)
   bus.emit(`${run.id}:start`)
 
   createInterface({ input: child.stdout! }).on('line', (l) => l.trim() && handleLine(run, l))
