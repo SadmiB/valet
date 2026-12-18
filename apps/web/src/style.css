@@ -9,7 +9,7 @@
   --muted: #8b96a8;
   --accent: #7aa2ff;
   --on-accent: #0b1020;
-  --brand: #e9b949;
+  --brand: #7aa2ff;
   --ok: #43c58a;
   --warn: #f0b44c;
   --bad: #f2706b;
@@ -31,7 +31,7 @@
   --muted: #5d6678;
   --accent: #3557cc;
   --on-accent: #ffffff;
-  --brand: #8a5f10;
+  --brand: #3557cc;
   --ok: #147a4b;
   --warn: #8a5800;
   --bad: #b8332e;
@@ -47,7 +47,7 @@
     --muted: #5d6678;
     --accent: #3557cc;
     --on-accent: #ffffff;
-    --brand: #8a5f10;
+    --brand: #3557cc;
     --ok: #147a4b;
     --warn: #8a5800;
     --bad: #b8332e;
@@ -64,6 +64,9 @@ code, pre { font-family: ui-monospace, 'JetBrains Mono', monospace; }
 
 aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 aside h1 { font-size: 22px; margin: 20px 20px 12px; color: var(--brand); letter-spacing: 0.01em; }
+aside h1 { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+aside h1 .logo { width: 32px; height: 32px; border-radius: 8px; }
+aside h1 span { flex-basis: 100%; }
 aside h1 span { display: block; font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 2px; }
 .new { margin: 0 20px 12px; padding: 8px; border: 1px solid var(--accent); background: transparent; color: var(--accent); border-radius: 6px; }
 .new:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
@@ -511,3 +514,29 @@ aside .settings-link.warn { color: var(--warn); background: color-mix(in srgb, v
 .theme-toggle button:hover:not(.on) { color: var(--text); background: transparent; }
 .theme-toggle button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.18), 0 0 0 1px var(--line); }
 .theme-toggle button { white-space: nowrap; padding: 5px 4px; }
+
+/* Workflow progress card */
+.card.workflow { padding: 12px 16px; }
+.wf-head { all: unset; display: flex; width: 100%; justify-content: space-between; align-items: center; cursor: pointer; }
+.wf-head .card-label { margin: 0; }
+.wf-toggle { color: var(--muted); }
+.wf-bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; margin: 10px 0; }
+.wf-bar span { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.6s ease; }
+.workflow.completed .wf-bar span { background: var(--ok); }
+.workflow.failed .wf-bar span, .workflow.stopped .wf-bar span { background: var(--bad); }
+.workflow.running .wf-bar span { background-image: linear-gradient(90deg, transparent 0, rgb(255 255 255 / 0.25) 50%, transparent 100%); background-size: 200% 100%; animation: wf-shine 1.6s linear infinite; }
+@keyframes wf-shine { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.wf-steps { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--muted); }
+.wf-steps li.done { color: var(--ok); }
+.wf-steps li.running { color: var(--text); font-weight: 600; }
+.wf-steps li.failed { color: var(--bad); }
+.wf-steps li.skipped { opacity: 0.55; }
+.wf-count { font-weight: 400; color: var(--muted); }
+.wf-headline { margin: 10px 0 0; font-size: 13px; }
+.wf-agents { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; }
+.wf-phase { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 4px; }
+.wf-agent { display: grid; grid-template-columns: 18px minmax(120px, max-content) minmax(0, 1fr); gap: 8px; padding: 2px 0; }
+.wf-agent .wf-doing { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-agent.done .wf-icon { color: var(--ok); }
+.wf-agent.running .wf-icon { color: var(--accent); }
+.wf-agent.failed .wf-icon { color: var(--bad); }

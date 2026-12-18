@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
+import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
 
@@ -572,29 +573,36 @@ function SessionHistory({
 }) {
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null)
   const [convo, setConvo] = useState<Conversation | null>(null)
+  const [runs, setRuns] = useState<WorkflowRun[]>([])
   const [text, setText] = useState('')
   const [sent, setSent] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
 
-  // Reload whenever the session has something new (its sig changes), and every 10 s while it works.
+  // A workflow runs in the background, so the session can look idle while it goes: poll on that too.
+  const wfRunning = runs.some((r) => r.status === 'running')
+  // Reload whenever the session has something new (its sig changes); every 4 s while a workflow
+  // runs, so its progress bar moves, and every 10 s while the session works.
   useEffect(() => {
     let stop = false
     const load = () =>
-      api<{ entries: HistoryEntry[]; conversation?: Conversation }>(`/api/inbox/history?key=${encodeURIComponent(i.key)}`)
+      api<{ entries: HistoryEntry[]; conversation?: Conversation; workflows?: WorkflowRun[] }>(`/api/inbox/history?key=${encodeURIComponent(i.key)}`)
         .then((h) => {
           if (stop) return
           setEntries(h.entries)
           setConvo(h.conversation ?? null)
+          setRuns(h.workflows ?? [])
         })
         .catch(() => !stop && setEntries([]))
     load()
-    const timer = i.state === 'working' ? setInterval(load, 10_000) : undefined
+    const timer = wfRunning ? setInterval(load, 4_000) : i.state === 'working' ? setInterval(load, 10_000) : undefined
     return () => {
       stop = true
       clearInterval(timer)
     }
-  }, [i.key, i.sig, i.state])
+  }, [i.key, i.sig, i.state, wfRunning])
+  // A new session in the pane starts without the previous one's runs.
+  useEffect(() => setRuns([]), [i.key])
   useEffect(() => {
     if (replyTick) box.current?.focus()
   }, [replyTick])
@@ -630,6 +638,11 @@ function SessionHistory({
           <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
           <Markdown text={i.detail || 'No status reported.'} className="inline" />
         </div>
+
+        {/* Workflows it runs, newest first: the running one opens with its agents. */}
+        {runs.map((r) => (
+          <WorkflowProgress key={r.runId} run={r} open={r.status === 'running'} />
+        ))}
 
         {sent && (
           <div className="card you">

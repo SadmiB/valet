@@ -16,6 +16,7 @@ import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from
 import { REPO_ROOT } from './settings.ts'
 import { allDomains, domainOf, lastError, sorting, sortPending } from './domains.ts'
 import { conversation } from './transcript.ts'
+import { type WorkflowRun, workflowRuns } from './workflows.ts'
 import { untilExit } from './cli.ts'
 
 const run = promisify(execFile)
@@ -264,12 +265,14 @@ export interface HistoryEntry {
  * What a background session has said, oldest first: the messages it wrote at the end of each
  * turn (from its timeline), so the detail pane reads like the conversation without opening it.
  */
-export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[]; conversation?: ReturnType<typeof conversation> }> {
+export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[]; conversation?: ReturnType<typeof conversation>; workflows?: WorkflowRun[] }> {
   const { row } = await findItem(key)
   // The whole conversation (your messages, Claude's answers and tool calls) from the transcript.
   const convo = row?.sessionId ? conversation(row.sessionId, 60) : undefined
-  if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [], conversation: convo }
-  return { ...timeline(row.id, limit), conversation: convo }
+  // Live progress of the workflows it runs (review-mr, ship-ticket), phase by phase.
+  const workflows = row?.sessionId ? workflowRuns(row.sessionId) : undefined
+  if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [], conversation: convo, workflows }
+  return { ...timeline(row.id, limit), conversation: convo, workflows }
 }
 
 function timeline(id: string, limit: number): { entries: HistoryEntry[] } {

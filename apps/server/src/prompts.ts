@@ -4,7 +4,7 @@ import path from 'node:path'
 import { REPO_ROOT, TICKET_HINT, TICKET_RE } from './settings.ts'
 
 export { REPO_ROOT }
-const WORKFLOWS = path.join(REPO_ROOT, '.claude/workflows')
+export const WORKFLOWS = path.join(REPO_ROOT, '.claude/workflows')
 // Where local clones live: runs without a repo start here and find (or clone) the right one.
 export const WORKSPACE = process.env.VALET_WORKSPACE ?? path.join(homedir(), 'Workspace')
 

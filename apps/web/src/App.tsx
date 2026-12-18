@@ -86,6 +86,7 @@ export function App() {
     <div className={`layout ${wide ? 'slim' : ''}`}>
       <aside>
         <h1>
+          <img className="logo" src="/logo-mark.png" alt="" width="32" height="32" />
           valet <span>hand over a ticket, get back an MR</span>
         </h1>
         <button className={`new ${selected === 'inbox' ? 'on' : ''}`} onClick={() => setSelected('inbox')}>

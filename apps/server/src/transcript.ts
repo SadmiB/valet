@@ -24,7 +24,7 @@ export interface Turn {
 const fileCache = new Map<string, string>()
 
 /** Finds <sessionId>.jsonl under any project folder (the folder name depends on the session's cwd). */
-function findFile(sessionId: string): string | null {
+export function findFile(sessionId: string): string | null {
   if (!/^[\w-]+$/.test(sessionId)) return null
   const hit = fileCache.get(sessionId)
   if (hit && existsSync(hit)) return hit
@@ -44,7 +44,7 @@ function findFile(sessionId: string): string | null {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
-function toolSummary(name: string, input: Record<string, any>): string {
+export function toolSummary(name: string, input: Record<string, any>): string {
   const pick = input.description ?? input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.query ?? input.url ?? input.prompt ?? input.subject ?? input.skill
   const short = name.replace(/^mcp__(claude_ai_)?/, '').replace(/__/g, ' ')
   return pick ? `${short}: ${clip(String(pick).replace(/\s+/g, ' ').trim(), 140)}` : short
