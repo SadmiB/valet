@@ -167,9 +167,13 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
     }
   }
   const job = jobState(row.id)
-  // The live list wins over the job file, which can lag: a busy session is working, whatever it last wrote.
-  const state = row.status === 'busy' ? 'working' : toState(job.state === 'blocked' ? 'blocked' : (row.state ?? job.state))
-  const detail = short(job.detail, 400)
+  // The live list says "busy" both while Claude works and while a finished turn left background
+  // tasks running (a server, a monitor). The job file tells them apart: done with tasks in flight
+  // is finished. Otherwise busy wins, since the job file can lag when new work starts.
+  const tasks = Number(job.inFlight?.tasks ?? 0)
+  const finishedWithTasks = row.status === 'busy' && job.state === 'done' && tasks > 0
+  const state = row.status === 'busy' && !finishedWithTasks ? 'working' : toState(job.state === 'blocked' ? 'blocked' : finishedWithTasks ? 'done' : (row.state ?? job.state))
+  const detail = short(job.detail, 400) + (finishedWithTasks ? ` (${tasks} background task${tasks > 1 ? 's' : ''} still running)` : '')
   const links = (Array.isArray(job.children) ? job.children : [])
     .filter((c: any) => typeof c?.href === 'string' && /^https:\/\//.test(c.href))
     .map((c: any) => ({ label: c.kind === 'pr' ? `MR !${c.id}` : String(c.id ?? 'link'), href: c.href as string }))
@@ -198,7 +202,7 @@ function backgroundCan(row: AgentRow, job: Record<string, any>, state: InboxStat
     : state === 'working'
       ? 'It is working: reply when it stops.'
       : inFlight > 0
-        ? 'It still has background work running: reply when that finishes.'
+        ? `It finished, but still runs ${inFlight} background task${inFlight > 1 ? 's' : ''} (${(job.inFlight?.kinds ?? []).join(', ') || 'e.g. a server or a monitor'}). Replying restarts the session, which would stop them, so reply is off until they end.`
         : undefined
   return { can: { reply: !replyNote, stop: !!row.id && !!row.pid, forReal: false }, replyNote }
 }

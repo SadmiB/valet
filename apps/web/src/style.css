@@ -20,8 +20,25 @@
   background: var(--bg);
 }
 
+/* Light: when the system is light and you did not pick dark, or when you picked light
+   (the theme toggle sets data-theme on <html>; no attribute means "follow the system"). */
+:root[data-theme='light'] {
+  --bg: #f5f6fa;
+  --panel: #ffffff;
+  --panel-2: #eef1f7;
+  --line: #dde2ec;
+  --text: #151a24;
+  --muted: #5d6678;
+  --accent: #3557cc;
+  --on-accent: #ffffff;
+  --brand: #8a5f10;
+  --ok: #147a4b;
+  --warn: #8a5800;
+  --bad: #b8332e;
+  color-scheme: light;
+}
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme='dark']) {
     --bg: #f5f6fa;
     --panel: #ffffff;
     --panel-2: #eef1f7;
@@ -487,3 +504,10 @@ aside .settings-link.warn { color: var(--warn); background: color-mix(in srgb, v
 .turn-tools summary:hover { color: var(--text); }
 .turn-tools ul { margin: 6px 0 0; padding-left: 1.2em; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .convo-working { margin: 0; color: var(--accent); }
+
+/* Theme toggle in the sidebar */
+.theme-toggle { display: flex; gap: 2px; margin: auto 12px 4px; padding: 3px; border-radius: 10px; background: var(--panel-2); }
+.theme-toggle button { flex: 1; padding: 5px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; }
+.theme-toggle button:hover:not(.on) { color: var(--text); background: transparent; }
+.theme-toggle button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.18), 0 0 0 1px var(--line); }
+.theme-toggle button { white-space: nowrap; padding: 5px 4px; }

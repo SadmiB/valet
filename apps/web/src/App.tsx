@@ -5,6 +5,7 @@ import { ChatView } from './Chat.tsx'
 import { InboxView, useInbox } from './Inbox.tsx'
 import { ReviewsView, useReviews } from './Reviews.tsx'
 import { TodoView, useTodo } from './Todo.tsx'
+import { ThemeToggle } from './Theme.tsx'
 import { buildLinkContext, LinkCtx, Markdown } from './Markdown.tsx'
 
 type Kind = 'review' | 'ship' | 'task'
@@ -99,6 +100,7 @@ export function App() {
         <button className={`new ${selected === null ? 'on' : ''}`} onClick={() => setSelected(null)}>
           New task
         </button>
+        <ThemeToggle />
         <button className={`settings-link ${selected === 'setup' ? 'on' : ''} ${setupWarn ? 'warn' : ''}`} onClick={() => setSelected('setup')}>
           ⚙ Setup{setupWarn ? ': needs attention' : ''}
         </button>

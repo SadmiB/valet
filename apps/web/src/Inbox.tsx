@@ -172,11 +172,13 @@ export function InboxView({
   })
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
-  const need = data?.items.filter((i) => i.needsYou) ?? []
+  // Needs you: blocked or failed, it is waiting on an answer. Finished: done and not dealt with yet.
+  const need = data?.items.filter((i) => i.needsYou && (i.state === 'blocked' || i.state === 'failed')) ?? []
+  const finished = data?.items.filter((i) => i.needsYou && i.state !== 'blocked' && i.state !== 'failed') ?? []
   const working = data?.items.filter((i) => !i.needsYou && (i.state === 'working' || i.state === 'queued')) ?? []
   const rest = data?.items.filter((i) => !i.needsYou && i.state !== 'working' && i.state !== 'queued') ?? []
   // Working first, then what needs you: grouped views keep this order inside each group.
-  const shown = [...working, ...need, ...(showRest ? rest : [])]
+  const shown = [...working, ...need, ...finished, ...(showRest ? rest : [])]
   // Valet runs titled "Review <MR URL>" that are still going, so the button opens them instead of starting another.
   const reviewing = useMemo(() => {
     const map: Record<string, string> = {}
@@ -241,7 +243,7 @@ export function InboxView({
     <div className="inbox">
       <header className="chat-head">
         <div>
-          <h2>{need.length ? `${need.length} need${need.length === 1 ? 's' : ''} you` : 'Nothing needs you'}</h2>
+          <h2>{[need.length ? `${need.length} need${need.length === 1 ? 's' : ''} you` : '', finished.length ? `${finished.length} finished` : '', working.length ? `${working.length} working` : ''].filter(Boolean).join(' · ') || 'All caught up'}</h2>
           <p className="muted small">
             Every Claude session on this machine and every valet run. Keys: <kbd>j</kbd> <kbd>k</kbd> move, <kbd>r</kbd> reply, <kbd>e</kbd> done with it,{' '}
             <kbd>o</kbd> open run.
@@ -312,6 +314,8 @@ export function InboxView({
               {working.map(row)}
               {need.length > 0 && <h3 className="inbox-sep">Needs you ({need.length})</h3>}
               {need.map(row)}
+              {finished.length > 0 && <h3 className="inbox-sep">Finished ({finished.length})</h3>}
+              {finished.map(row)}
               {showRest && rest.length > 0 && <h3 className="inbox-sep">Dealt with ({rest.length})</h3>}
               {showRest && rest.map(row)}
             </>
@@ -608,7 +612,8 @@ function SessionHistory({
 
   async function send() {
     const message = text.trim()
-    if (!message) return
+    // Ignore a second Enter while the first reply is still being sent.
+    if (!message || busy) return
     if (interrupting && !confirm('It is still working. Stop it now and continue with your message? What it was doing is kept in the conversation.')) return
     const res = await onReply(message, interrupting)
     if (res) {
@@ -687,11 +692,15 @@ function SessionHistory({
             <textarea
               ref={box}
               rows={3}
-              placeholder={interrupting ? 'It is working. Write to stop it and continue with your message. Ctrl+Enter sends.' : 'Reply to this session. Ctrl+Enter sends.'}
+              placeholder={interrupting ? 'It is working. Write to stop it and continue with your message. Enter sends, Shift+Enter for a new line.' : 'Reply to this session. Enter sends, Shift+Enter for a new line.'}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send()
+                // Enter sends, Shift+Enter adds a line; not while an input method is composing (e.g. accents).
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  send()
+                }
                 else if (e.key === 'Escape') box.current?.blur()
               }}
             />

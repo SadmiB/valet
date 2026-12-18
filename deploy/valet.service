@@ -1,0 +1,15 @@
+[Unit]
+Description=valet: one place for your Claude sessions, reviews and tickets (http://127.0.0.1:4317)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Workspace/valet
+# Checks tools, builds the web app, then serves it. Sessions valet starts inherit this PATH.
+ExecStart=/usr/local/bin/pnpm start
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.tfenv/bin:/usr/local/bin:/usr/bin:%h/bin:/usr/local/go/bin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
