@@ -200,7 +200,7 @@ function finishedRun(f: string): WorkflowRun | null {
 }
 
 /** The session's workflow runs, newest first (at most `limit`). */
-export function workflowRuns(sessionId: string, limit = 3): WorkflowRun[] {
+export function workflowRuns(sessionId: string, limit = 10): WorkflowRun[] {
   const file = findFile(sessionId)
   if (!file) return []
   const base = file.replace(/\.jsonl$/, '')

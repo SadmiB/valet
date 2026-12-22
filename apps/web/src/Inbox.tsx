@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
@@ -646,6 +646,18 @@ function SessionHistory({
   const SHOWN = 8
   const visibleTurns = showAll ? turns : turns.slice(-SHOWN)
   const hidden = turns.length - visibleTurns.length + (convo?.earlier ?? 0)
+  // A workflow is part of the conversation: its card follows the turn that started it, i.e. it
+  // comes before your first message sent after the start. Older ones fold away with their turns,
+  // but one that is still running always shows.
+  const firstShown = turns.length - visibleTurns.length
+  const runsAfter = new Map<number, WorkflowRun[]>()
+  for (const r of [...runs].sort((a, b) => a.startedAt - b.startedAt)) {
+    const next = turns.findIndex((t) => t.role === 'you' && Date.parse(t.at) > r.startedAt)
+    let at = (next === -1 ? turns.length : next) - 1
+    if (at < firstShown && (r.status === 'running' || showAll)) at = firstShown
+    if (at >= firstShown) runsAfter.set(at, [...(runsAfter.get(at) ?? []), r])
+  }
+  const workflowCards = (at: number) => runsAfter.get(at)?.map((r) => <WorkflowProgress key={r.runId} run={r} open={r.status === 'running'} />)
   // While it works, a reply has to interrupt it: stop, then continue with your message.
   const interrupting = !i.can.reply && i.can.stop && i.state === 'working' && i.source === 'background'
 
@@ -669,11 +681,6 @@ function SessionHistory({
           <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
           <Markdown text={i.detail || 'No status reported.'} className="inline" />
         </div>
-
-        {/* Workflows it runs, newest first: the running one opens with its agents. */}
-        {runs.map((r) => (
-          <WorkflowProgress key={r.runId} run={r} open={r.status === 'running'} />
-        ))}
 
         {sent && (
           <div className="card you">
@@ -724,7 +731,10 @@ function SessionHistory({
             </div>
             {showAll && (convo?.earlier ?? 0) > 0 && <p className="muted small">{convo!.earlier} older turns are not shown.</p>}
             {visibleTurns.map((t, n) => (
-              <TurnView key={`${t.at}${n}`} turn={t} />
+              <Fragment key={`${firstShown + n}`}>
+                <TurnView turn={t} />
+                {workflowCards(firstShown + n)}
+              </Fragment>
             ))}
             {i.state === 'working' && <p className="muted small convo-working">● Working: {i.detail || 'busy'}</p>}
           </div>
