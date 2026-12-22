@@ -17,6 +17,7 @@ import { REPO_ROOT } from './settings.ts'
 import { allDomains, domainOf, lastError, sorting, sortPending } from './domains.ts'
 import { conversation } from './transcript.ts'
 import { type WorkflowRun, workflowRuns } from './workflows.ts'
+import { plain, setTitle, textOf, titleError, writePending } from './titles.ts'
 import { untilExit } from './cli.ts'
 
 const run = promisify(execFile)
@@ -51,6 +52,11 @@ export interface InboxItem {
   /** Initiative the session belongs to: suggested by a model, or set by you. */
   domain?: string
   domainSource?: 'manual' | 'auto'
+  /** Claude's own name for the session; `title` is the written or your title (see titles.ts). */
+  rawTitle?: string
+  titleSource?: 'manual' | 'auto' | 'raw'
+  /** One plain line for the list: the written status, else the session's own, without markdown. */
+  summary?: string
   /** The valet run that started this background session, if any. */
   fromRun?: string
   /** What valet can do to this session from the card. */
@@ -443,6 +449,21 @@ export interface InboxList {
   /** True while the model is naming domains for new sessions. */
   sortingDomains: boolean
   domainError: string | null
+  titleError: string | null
+}
+
+/** The last thing Claude wrote in a session, from its transcript, to write its title from. */
+function latestOf(key: string): string | undefined {
+  const sid = key.startsWith('claude:') ? key.slice('claude:'.length) : undefined
+  if (!sid) return undefined
+  const turns = conversation(sid, 6).turns
+  return [...turns].reverse().find((t) => t.role === 'claude' && t.text)?.text
+}
+
+/** Sets your own title for a session; an empty title goes back to the written one. */
+export function renameItem(key: string, title: string) {
+  setTitle(key, title)
+  invalidate()
 }
 
 export async function listInbox(): Promise<InboxList> {
@@ -471,11 +492,27 @@ export async function listInbox(): Promise<InboxList> {
   const items = cache.items
     .map((i) => {
       const d = domainOf(i.key)
-      return { ...i, needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig, domain: d.domain, domainSource: d.source }
+      const t = textOf({ key: i.key, sig: i.sig, title: i.title, working: LIVE.has(i.state) })
+      return {
+        ...i,
+        title: t.title,
+        rawTitle: i.title,
+        titleSource: t.titleSource,
+        summary: t.status ?? plain(i.detail),
+        needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig,
+        domain: d.domain,
+        domainSource: d.source,
+      }
     })
     // Working sessions on top, then what needs you, then the rest; newest first inside each.
     .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || Number(b.needsYou) - Number(a.needsYou) || RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt))
   // Name domains for new sessions in the background; the list refreshes when it is done.
   sortPending(items, invalidate)
-  return { items, needsYou: items.filter((i) => i.needsYou).length, domains: allDomains(), sortingDomains: sorting(), domainError: lastError }
+  // Write titles and status lines for new sessions and new turns, also in the background.
+  writePending(
+    cache.items.map((i) => ({ key: i.key, sig: i.sig, title: i.title, intent: i.intent, detail: i.detail, working: LIVE.has(i.state) })),
+    latestOf,
+    invalidate,
+  )
+  return { items, needsYou: items.filter((i) => i.needsYou).length, domains: allDomains(), sortingDomains: sorting(), domainError: lastError, titleError }
 }

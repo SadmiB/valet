@@ -11,7 +11,7 @@ import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } 
 import { cancelPlan, clearChat, listChat, PlanError, postMessage, startPlan } from './chat.ts'
 import type { PlanItem } from './classify.ts'
 import { listRepos } from './repos.ts'
-import { dismiss, forReal, history, listInbox, remove, reply, restore, stop } from './inbox.ts'
+import { dismiss, forReal, history, listInbox, remove, renameItem, reply, restore, stop } from './inbox.ts'
 import { approve, getReviews, merge, refresh, unapprove } from './reviews.ts'
 import { renameDomain, resetAuto, setDomain } from './domains.ts'
 import { clearKey, getTodo, refresh as refreshTodo, setKey, ticketDetail, ticketText, type Mode } from './linear.ts'
@@ -202,6 +202,18 @@ app.post('/api/reviews/:action{approve|unapprove|merge}', async (c) => {
 })
 
 // Domains: move a session, rename a domain, or let the model sort everything again.
+// Your own title for a session; an empty one goes back to the written title.
+app.post('/api/inbox/title', async (c) => {
+  try {
+    const { key, title } = (await c.req.json()) as { key?: string; title?: string }
+    if (!key) return c.json({ error: 'key is required' }, 400)
+    renameItem(key, title ?? '')
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
 app.post('/api/inbox/domain', async (c) => {
   try {
     const { key, domain } = (await c.req.json()) as { key?: string; domain?: string }

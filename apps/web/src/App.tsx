@@ -102,9 +102,7 @@ export function App() {
           New task
         </button>
         <ThemeToggle />
-        <button className={`settings-link ${selected === 'setup' ? 'on' : ''} ${setupWarn ? 'warn' : ''}`} onClick={() => setSelected('setup')}>
-          ⚙ Setup{setupWarn ? ': needs attention' : ''}
-        </button>
+        {/* No Setup button: the screen opens by itself when a required tool is missing. */}
         {/* On the two-pane screens the sidebar shrinks to give the panes room (runs are in the inbox). */}
         {!wide && <ul className="runs">
           {runs.map((r) => (

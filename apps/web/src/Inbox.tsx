@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
+import { domainColor } from './colors.ts'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
 
@@ -9,6 +10,9 @@ export interface InboxItem {
   key: string
   source: 'background' | 'interactive' | 'valet'
   title: string
+  rawTitle?: string
+  titleSource?: 'manual' | 'auto' | 'raw'
+  summary?: string
   state: InboxState
   detail: string
   intent?: string
@@ -223,7 +227,13 @@ export function InboxView({
   if (!data) return <div className="inbox muted">Loading sessions...</div>
 
   const row = (i: InboxItem) => (
-    <Row key={i.key} item={i} tag={groupBy === 'status' ? (i.domain ?? i.project) : groupBy === 'project' ? i.domain : i.project} selected={i.key === selected?.key} onSelect={() => setSelectedKey(i.key)} />
+    <Row
+      key={i.key}
+      item={i}
+      tag={groupBy === 'status' ? (i.domain ?? i.project) : groupBy === 'project' ? i.domain : i.project}
+      // The tag is the domain outside the domain view: give it the domain's colour.
+      tagColor={groupBy !== 'domain' && i.domain ? domainColor(i.domain) : undefined}
+      selected={i.key === selected?.key} onSelect={() => setSelectedKey(i.key)} />
   )
   const renameGroup = (name: string) => {
     const to = prompt(`Rename the domain "${name}" to:`, name)
@@ -293,10 +303,11 @@ export function InboxView({
               const w = g.items.filter((i) => i.state === 'working' || i.state === 'queued').length
               const label = g.name !== NO_PROJECT ? g.name : groupBy === 'domain' ? (data.sortingDomains ? 'Sorting into domains...' : 'Not sorted yet') : 'No project'
               return (
-                <div key={g.name} className="project-group">
+                <div key={g.name} className={`project-group ${groupBy === 'domain' && g.name !== NO_PROJECT ? 'colored' : ''}`} style={groupBy === 'domain' && g.name !== NO_PROJECT ? ({ '--g': domainColor(g.name) } as React.CSSProperties) : undefined}>
                   <div className="project-head">
                     <button className="project-name" onClick={() => toggleProject(g.name)}>
-                      {collapsed.has(g.name) ? '▸' : '▾'} {label}
+                      <span className="caret">{collapsed.has(g.name) ? '▸' : '▾'}</span> {label}
+                      <span className="count">{g.items.length}</span>
                     </button>
                     {groupBy === 'domain' && g.name !== NO_PROJECT && (
                       <button className="rename" title="Rename this domain" onClick={() => renameGroup(g.name)}>
@@ -343,6 +354,7 @@ export function InboxView({
               domains={data.domains ?? []}
               reviewing={reviewing}
               onMove={(domain) => post('/api/inbox/domain', { key: selected.key, domain })}
+              onRename={(title) => post('/api/inbox/title', { key: selected.key, title })}
             />
           ) : (
             <div className="muted inbox-empty">Pick an item on the left.</div>
@@ -354,7 +366,7 @@ export function InboxView({
   )
 }
 
-function Row({ item: i, selected, tag, onSelect }: { item: InboxItem; selected: boolean; tag?: string; onSelect: () => void }) {
+function Row({ item: i, selected, tag, tagColor, onSelect }: { item: InboxItem; selected: boolean; tag?: string; tagColor?: string; onSelect: () => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
@@ -364,12 +376,19 @@ function Row({ item: i, selected, tag, onSelect }: { item: InboxItem; selected: 
       <div className="inbox-row-top">
         <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
         <span className="meta">
-          {tag ? `${tag} · ` : ''}
+          {tag ? (
+            <>
+              <span className={tagColor ? 'domain-tag' : ''} style={tagColor ? ({ '--g': tagColor } as React.CSSProperties) : undefined}>
+                {tag}
+              </span>
+              {' · '}
+            </>
+          ) : null}
           {ago(i.updatedAt)}
         </span>
       </div>
       <div className="title">{i.title}</div>
-      {i.detail && <div className="inbox-row-detail">{i.detail}</div>}
+      {(i.summary ?? i.detail) && <div className="inbox-row-detail">{i.summary ?? i.detail}</div>}
     </button>
   )
 }
@@ -384,6 +403,7 @@ function Detail({
   onRestore,
   domains,
   onMove,
+  onRename,
   reviewing,
 }: {
   item: InboxItem
@@ -395,6 +415,7 @@ function Detail({
   onRestore: () => void
   domains: string[]
   onMove: (domain: string) => void
+  onRename: (title: string) => void
   /** MR URL -> run id of a review of it that is still going. */
   reviewing: Record<string, string>
 }) {
@@ -449,7 +470,17 @@ function Detail({
         <>
           <div className="detail-title">
             <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
-            <h3>{i.title}</h3>
+            <h3 title={i.rawTitle && i.rawTitle !== i.title ? `Claude calls it: ${i.rawTitle}` : undefined}>{i.title}</h3>
+            <button
+              className="rename"
+              title={i.titleSource === 'manual' ? 'Rename (empty goes back to the written title)' : 'Rename this session in valet'}
+              onClick={() => {
+                const t = prompt('Title for this session (leave empty to go back to the written one):', i.titleSource === 'manual' ? i.title : '')
+                if (t !== null) onRename(t)
+              }}
+            >
+              ✎
+            </button>
           </div>
           <div className="meta">
             {SOURCE_LABEL[i.source]} · {ago(i.updatedAt)}
