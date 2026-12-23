@@ -306,7 +306,7 @@ export function InboxView({
                 <div key={g.name} className={`project-group ${groupBy === 'domain' && g.name !== NO_PROJECT ? 'colored' : ''}`} style={groupBy === 'domain' && g.name !== NO_PROJECT ? ({ '--g': domainColor(g.name) } as React.CSSProperties) : undefined}>
                   <div className="project-head">
                     <button className="project-name" onClick={() => toggleProject(g.name)}>
-                      <span className="caret">{collapsed.has(g.name) ? '▸' : '▾'}</span> {label}
+                      <span className="caret">{collapsed.has(g.name) ? '▸' : '▾'}</span> <span className="label">{label}</span>
                       <span className="count">{g.items.length}</span>
                     </button>
                     {groupBy === 'domain' && g.name !== NO_PROJECT && (

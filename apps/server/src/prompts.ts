@@ -8,7 +8,7 @@ export const WORKFLOWS = path.join(REPO_ROOT, '.claude/workflows')
 // Where local clones live: runs without a repo start here and find (or clone) the right one.
 export const WORKSPACE = process.env.VALET_WORKSPACE ?? path.join(homedir(), 'Workspace')
 
-export type RunKind = 'review' | 'ship' | 'task'
+export type RunKind = 'review' | 'ship' | 'task' | 'chat'
 
 export interface RunInput {
   kind: RunKind
@@ -20,6 +20,8 @@ export interface RunInput {
   /** Optional everywhere: without it, Claude finds the repo. */
   repo?: string
   task?: string
+  /** For a chat: your first message, sent to Claude word for word. */
+  message?: string
   /** Claude model alias (fable, opus, sonnet, haiku) or full name; default: your Claude Code default. */
   model?: string
   /** Effort level: low, medium, high, xhigh, max; default: your Claude Code default. */
@@ -41,6 +43,8 @@ export interface PreparedRun {
   title: string
   cwd: string
   prompt: string
+  /** Added to Claude's system prompt. */
+  system?: string
 }
 
 // peter-park/<group>/<repo>!123 or a full GitLab MR URL
@@ -63,6 +67,16 @@ function workflowPrompt(name: string, args: Record<string, unknown>, finish: str
 }
 
 const FIND_REPO = `First find the repo this task is about: look for local git clones under ${WORKSPACE} (up to 3 levels deep; folders named "<repo>.<branch>" are worktrees, prefer the main clone) and pick the one the task names or clearly concerns. Say which repo you picked and why. If the task does not make the repo clear, stop and list the likely candidates instead of guessing.`
+
+// A chat gets your message untouched; what valet offers goes in the system prompt instead.
+const CHAT_SYSTEM = [
+  'The user started this session from valet, their local app for working with Claude, and reads and answers it there.',
+  `Their git clones are under ${WORKSPACE} (up to 3 levels deep; folders named "<repo>.<branch>" are worktrees, prefer the main clone). If a task needs a repo and it is not clear which, ask.`,
+  'Two workflows are available through the Workflow tool, by scriptPath:',
+  `- ship-ticket ("${path.join(WORKFLOWS, 'ship-ticket.js')}"): takes a ticket to a draft MR. args: {"ticket": "IN-123", "workspace": "${WORKSPACE}"}, optional "repo" (absolute path) and "dryRun": true.`,
+  `- review-mr ("${path.join(WORKFLOWS, 'review-mr.js')}"): reviews a GitLab merge request with several expert profiles. args: {"mr": "<MR URL or group/repo!123>"}, optional "post": true to stage draft notes.`,
+  'When the user asks to ship a ticket or to review an MR, that is their explicit request to run the matching workflow, once per ticket or MR. For anything else, work normally.',
+].join('\n')
 
 export function prepare(input: RunInput): PreparedRun {
   switch (input.kind) {
@@ -100,6 +114,17 @@ export function prepare(input: RunInput): PreparedRun {
         title: `Ship ${ticket}${repo ? ` in ${path.basename(repo)}` : ''}${input.dryRun ? ' (dry run)' : ''}`,
         cwd: repo ?? WORKSPACE,
         prompt: workflowPrompt('ship-ticket', args, 'Then reply with the repo it used, the draft MR/PR link (if any) and what is still open.'),
+      }
+    }
+    case 'chat': {
+      const message = input.message?.trim()
+      if (!message) throw new Error('Write a message.')
+      const first = message.split('\n')[0]
+      return {
+        title: first.length > 60 ? `${first.slice(0, 57)}...` : first,
+        cwd: checkRepo(input.repo?.trim()) ?? WORKSPACE,
+        prompt: message,
+        system: CHAT_SYSTEM,
       }
     }
     case 'task': {

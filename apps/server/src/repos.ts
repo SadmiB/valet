@@ -58,15 +58,3 @@ export function listRepos(): Repo[] {
   cache = { at: Date.now(), repos: out }
   return out
 }
-
-/** A repo named in free text ("ship IN-12 in platform-infra"), matched on whole words. Unique names only. */
-export function repoNamedIn(text: string): string | undefined {
-  const repos = listRepos().filter((r) => !r.worktree)
-  const counts = new Map<string, number>()
-  for (const r of repos) counts.set(r.name, (counts.get(r.name) ?? 0) + 1)
-  const hits = repos.filter(
-    (r) => counts.get(r.name) === 1 && r.name.length > 2 && new RegExp(`(^|[\\s,(])${r.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[\\s,.;:)!?])`, 'i').test(text),
-  )
-  // Prefer the longest name ("ai-monorepo" over "ai").
-  return hits.sort((a, b) => b.name.length - a.name.length)[0]?.path
-}

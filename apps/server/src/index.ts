@@ -8,13 +8,12 @@ import { REPO_ROOT, type RunInput } from './prompts.ts'
 import { DEFAULT_HOST_URL, TICKET_HINT } from './settings.ts'
 import { hostAuth, hostLogin, installTool, packageManager, toolStatus, trackerAccess } from './tools.ts'
 import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
-import { cancelPlan, clearChat, listChat, PlanError, postMessage, startPlan } from './chat.ts'
-import type { PlanItem } from './classify.ts'
 import { listRepos } from './repos.ts'
 import { dismiss, forReal, history, listInbox, remove, renameItem, reply, restore, stop } from './inbox.ts'
 import { approve, getReviews, merge, refresh, unapprove } from './reviews.ts'
 import { renameDomain, resetAuto, setDomain } from './domains.ts'
-import { clearKey, getTodo, refresh as refreshTodo, setKey, ticketDetail, ticketText, type Mode } from './linear.ts'
+import { disconnectLinear, getTodo, refresh as refreshTodo, ticketDetail, ticketText, type Mode } from './linear.ts'
+import { finishLogin, startLogin } from './linearMcp.ts'
 
 const PORT = Number(process.env.VALET_PORT ?? 4317)
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1)(:\d+)?$/
@@ -146,20 +145,28 @@ app.get('/api/todo/:id/detail', async (c) => {
   }
 })
 
-// The key goes to the system keyring, never to valet's files.
-app.post('/api/todo/key', async (c) => {
+// Sign in to Linear: the browser opens the returned page, and Linear sends it back to /callback.
+app.post('/api/todo/connect', async (c) => {
   try {
-    const { key } = (await c.req.json()) as { key?: string }
-    const me = await setKey(key ?? '')
-    return c.json({ ok: true, ...me })
+    return c.json({ url: await startLogin() })
   } catch (err) {
     return fail(c, err)
   }
 })
 
-app.delete('/api/todo/key', async (c) => {
-  await clearKey()
-  return c.json({ ok: true })
+app.get('/api/todo/callback', async (c) => {
+  try {
+    await finishLogin({ code: c.req.query('code'), state: c.req.query('state'), error: c.req.query('error') })
+    void refreshTodo()
+    return c.redirect('/?view=todo')
+  } catch (err) {
+    return c.redirect(`/?view=todo&error=${encodeURIComponent((err as Error).message)}`)
+  }
+})
+
+app.post('/api/todo/disconnect', async (c) => {
+  await disconnectLinear()
+  return c.json(await getTodo())
 })
 
 /** Starts work on a ticket: ship (draft MR), plan (ship dry run) or investigate (read-only). */
@@ -263,40 +270,7 @@ app.post('/api/runs', async (c) => {
   }
 })
 
-// --- Chat: message -> plan -> runs ----------------------------------------
-
-app.get('/api/chat', (c) => c.json(listChat()))
-
 app.get('/api/repos', (c) => c.json(listRepos()))
-
-app.post('/api/chat', async (c) => {
-  try {
-    const { text } = (await c.req.json()) as { text?: string }
-    return c.json(postMessage(text ?? ''), 201)
-  } catch (err) {
-    return fail(c, err)
-  }
-})
-
-app.post('/api/chat/:id/start', async (c) => {
-  try {
-    const { items } = (await c.req.json()) as { items?: PlanItem[] }
-    return c.json(startPlan(c.req.param('id'), items ?? []))
-  } catch (err) {
-    if (err instanceof PlanError) return c.json({ error: err.message, itemErrors: err.errors }, 400)
-    return fail(c, err)
-  }
-})
-
-app.post('/api/chat/:id/cancel', (c) => {
-  try {
-    return c.json(cancelPlan(c.req.param('id')))
-  } catch (err) {
-    return fail(c, err)
-  }
-})
-
-app.delete('/api/chat', (c) => (clearChat(), c.json({ ok: true })))
 
 app.post('/api/runs/:id/continue', async (c) => {
   try {

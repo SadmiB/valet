@@ -29,6 +29,8 @@ export interface Run {
   events: RunEvent[]
   /** The prompt to send when a queued run starts. */
   prompt?: string
+  /** Added to Claude's system prompt. */
+  system?: string
   /** Set when the run is a Claude background session: it outlives valet and shows in the inbox. */
   background?: { id: string; sessionId?: string }
 }
@@ -139,6 +141,7 @@ export function startRun(input: RunInput): Run {
     startedAt: new Date().toISOString(),
     events: [],
     prompt: prepared.prompt,
+    system: prepared.system,
   }
   runs.set(run.id, run)
   if (RUN_MODE === 'background') {
@@ -164,7 +167,7 @@ async function startBackground(run: Run): Promise<void> {
   const name = run.title.length > 140 ? `${run.title.slice(0, 137)}...` : run.title
   const choice = [...(run.input.model ? ['--model', run.input.model] : []), ...(run.input.effort ? ['--effort', run.input.effort] : [])]
   const prompt = run.prompt ?? ''
-  const base = ['--bg', '--name', name, ...choice, '--permission-mode', PERMISSION_MODE]
+  const base = ['--bg', '--name', name, ...choice, ...(run.system ? ['--append-system-prompt', run.system] : []), '--permission-mode', PERMISSION_MODE]
   try {
     let out = await untilExit([...base, prompt.startsWith('-') ? ` ${prompt}` : prompt], run.cwd, 60_000)
     if (/not trusted/i.test(out) && run.cwd !== WORKSPACE) {
@@ -247,7 +250,7 @@ function spawnClaude(run: Run, promptArgs: string[]) {
   const choice = [...(run.input.model ? ['--model', run.input.model] : []), ...(run.input.effort ? ['--effort', run.input.effort] : [])]
   const child = spawn(
     'claude',
-    [...promptArgs, ...choice, '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none'],
+    [...promptArgs, ...choice, ...(run.system ? ['--append-system-prompt', run.system] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none'],
     { cwd: run.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
   )
   procs.set(run.id, child)

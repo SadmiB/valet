@@ -2,6 +2,7 @@
 // Valet suggests how to tackle each ticket (mode, model, effort) and says why; change any of it first.
 import { useEffect, useMemo, useState } from 'react'
 import { api } from './api.ts'
+import { domainColor } from './colors.ts'
 import { Markdown } from './Markdown.tsx'
 
 type Mode = 'ship' | 'plan' | 'investigate'
@@ -25,11 +26,11 @@ interface TodoItem {
   dueDate: string | null
   createdAt: string
   updatedAt: string
-  state: { name: string; type: string; color: string; position: number }
+  state: { name: string; type: string }
   team: string
-  project: { name: string; url: string } | null
-  cycle: { number: number; name: string | null; endsAt: string } | null
-  labels: { name: string; color: string }[]
+  project: string | null
+  cycle: string | null
+  labels: { name: string }[]
   parent: { identifier: string; title: string; url: string } | null
   subIssues: { identifier: string; title: string; done: boolean }[]
   acceptance: { total: number; done: number }
@@ -39,7 +40,6 @@ interface TodoItem {
 
 export interface TodoData {
   configured: boolean
-  keySource: 'env' | 'keyring' | null
   me: string | null
   items: TodoItem[]
   fetchedAt: string | null
@@ -49,7 +49,7 @@ export interface TodoData {
 
 interface TicketDetail {
   comments: { author: string; body: string; createdAt: string }[]
-  relations: { type: string; identifier: string; title: string; url: string; state: string }[]
+  relations: { type: string; identifier: string; title: string; url: string }[]
 }
 
 const MODES: { mode: Mode; label: string; what: string }[] = [
@@ -60,6 +60,10 @@ const MODES: { mode: Mode; label: string; what: string }[] = [
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const PRIORITY_ICON: Record<number, string> = { 1: '‼', 2: '▲', 3: '■', 4: '▼', 0: '·' }
+
+// Linear's MCP answers carry no colours: states get valet's own, labels the same hue as a domain of that name.
+const STATE_COLOR: Record<string, string> = { started: 'var(--warn)', unstarted: 'var(--accent)', triage: 'var(--bad)' }
+const stateColor = (type: string) => STATE_COLOR[type] ?? 'var(--muted)'
 
 function ago(iso: string): string {
   const m = Math.round((Date.now() - Date.parse(iso)) / 60000)
@@ -99,7 +103,7 @@ export function useTodo(): { data: TodoData | null; set: (d: TodoData) => void }
   return { data, set: setData }
 }
 
-export function TodoView({ data, onData, onOpenRun }: { data: TodoData | null; onData: (d: TodoData) => void; onOpenRun: (id: string) => void }) {
+export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoData | null; onData: (d: TodoData) => void; onOpenRun: (id: string) => void; loginError?: string | null }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [hideBacklog, setHideBacklog] = useState(() => localStorage.getItem('valet.todoBacklog') !== 'show')
@@ -108,12 +112,12 @@ export function TodoView({ data, onData, onOpenRun }: { data: TodoData | null; o
   const shown = (data?.items ?? []).filter(
     (i) =>
       (!hideBacklog || i.state.type !== 'backlog') &&
-      (!q || `${i.identifier} ${i.title} ${i.project?.name ?? ''} ${i.labels.map((l) => l.name).join(' ')}`.toLowerCase().includes(q)),
+      (!q || `${i.identifier} ${i.title} ${i.project ?? ''} ${i.labels.map((l) => l.name).join(' ')}`.toLowerCase().includes(q)),
   )
   const groups = useMemo(() => {
     const map = new Map<string, TodoItem[]>()
     for (const i of shown) map.set(i.state.name, [...(map.get(i.state.name) ?? []), i])
-    return [...map.entries()].map(([name, items]) => ({ name, items, color: items[0].state.color }))
+    return [...map.entries()].map(([name, items]) => ({ name, items, color: stateColor(items[0].state.type) }))
   }, [shown])
   const visible = groups.flatMap((g) => g.items)
   const selected = data?.items.find((i) => i.id === selectedId) ?? visible[0] ?? null
@@ -132,7 +136,7 @@ export function TodoView({ data, onData, onOpenRun }: { data: TodoData | null; o
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  if (data && !data.configured) return <Connect onDone={() => api<TodoData>('/api/todo/refresh', { method: 'POST' }).then(onData)} />
+  if (data && !data.configured) return <Connect loginError={loginError ?? data.error} />
 
   return (
     <div className="inbox">
@@ -147,6 +151,13 @@ export function TodoView({ data, onData, onOpenRun }: { data: TodoData | null; o
           <input className="review-search" placeholder="Filter: id, title, project, label" value={query} onChange={(e) => setQuery(e.target.value)} />
           <button className="ghost" disabled={data?.refreshing} onClick={() => api<TodoData>('/api/todo/refresh', { method: 'POST' }).then(onData)}>
             {data?.refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <button
+            className="ghost"
+            title="Forget the Linear sign-in"
+            onClick={() => confirm('Disconnect Linear? Valet forgets the sign-in; your tickets are not touched.') && api<TodoData>('/api/todo/disconnect', { method: 'POST' }).then(onData)}
+          >
+            Disconnect
           </button>
         </div>
       </header>
@@ -202,7 +213,7 @@ function Row({ item: i, selected, onSelect }: { item: TodoItem; selected: boolea
           {i.identifier}
         </span>
         <span className="meta">
-          {[i.project?.name, i.estimate !== null ? `${i.estimate} pt` : null].filter(Boolean).join(' · ')}
+          {[i.project, i.estimate !== null ? `${i.estimate} pt` : null].filter(Boolean).join(' · ')}
         </span>
       </div>
       <div className="inbox-title">{i.title}</div>
@@ -212,7 +223,7 @@ function Row({ item: i, selected, onSelect }: { item: TodoItem; selected: boolea
         {d && <span className={`pill ${d.tone ?? ''}`}>{d.text}</span>}
         {i.labels.slice(0, 3).map((l) => (
           <span key={l.name} className="pill label">
-            <i className="dot" style={{ background: l.color }} />
+            <i className="dot" style={{ background: domainColor(l.name) }} />
             {l.name}
           </span>
         ))}
@@ -258,7 +269,7 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
       <div className="detail-bar">
         <div className="detail-title">
           <span className="state todo-state">
-            <i className="dot" style={{ background: i.state.color }} />
+            <i className="dot" style={{ background: stateColor(i.state.type) }} />
             {i.state.name}
           </span>
           <h3>
@@ -271,8 +282,8 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
         <div className="review-facts">
           <Fact label="Priority" value={`${PRIORITY_ICON[i.priority] ?? ''} ${i.priorityLabel}`} tone={i.priority === 1 ? 'bad' : i.priority === 2 ? 'warn' : undefined} />
           <Fact label="Estimate" value={i.estimate !== null ? `${i.estimate} pt` : 'none'} />
-          <Fact label="Project" value={i.project ? <a href={i.project.url} target="_blank" rel="noreferrer">{i.project.name}</a> : 'none'} />
-          <Fact label="Cycle" value={i.cycle ? `${i.cycle.name ?? `Cycle ${i.cycle.number}`} · ends ${i.cycle.endsAt.slice(0, 10)}` : 'none'} />
+          <Fact label="Project" value={i.project ?? 'none'} />
+          <Fact label="Cycle" value={i.cycle ?? 'none'} />
           {d && <Fact label="Due" value={d.text} tone={d.tone} />}
           {i.acceptance.total > 0 && <Fact label="Acceptance criteria" value={`${i.acceptance.done} of ${i.acceptance.total} done`} tone={i.acceptance.done === i.acceptance.total ? 'ok' : undefined} />}
           {i.parent && (
@@ -291,7 +302,7 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
           <div className="review-pills">
             {i.labels.map((l) => (
               <span key={l.name} className="pill label">
-            <i className="dot" style={{ background: l.color }} />
+            <i className="dot" style={{ background: domainColor(l.name) }} />
                 {l.name}
               </span>
             ))}
@@ -400,7 +411,7 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
                   <a href={r.url} target="_blank" rel="noreferrer">
                     {r.identifier}
                   </a>{' '}
-                  {r.title} <span className="muted small">({r.state})</span>
+                  {r.title}
                 </li>
               ))}
             </ul>
@@ -430,20 +441,17 @@ function Fact({ label, value, tone }: { label: string; value: React.ReactNode; t
   )
 }
 
-function Connect({ onDone }: { onDone: () => void }) {
-  const [key, setKey] = useState('')
+function Connect({ loginError }: { loginError?: string | null }) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  async function save() {
+  const [error, setError] = useState(loginError ?? null)
+  async function connect() {
     setBusy(true)
     setError(null)
     try {
-      await api('/api/todo/key', { method: 'POST', body: JSON.stringify({ key }) })
-      setKey('')
-      onDone()
+      const { url } = await api<{ url: string }>('/api/todo/connect', { method: 'POST' })
+      location.href = url
     } catch (err) {
       setError((err as Error).message)
-    } finally {
       setBusy(false)
     }
   }
@@ -451,20 +459,11 @@ function Connect({ onDone }: { onDone: () => void }) {
     <div className="chat-head connect">
       <div>
         <h2>Connect Linear</h2>
-        <ol className="small">
-          <li>
-            In Linear, open <b>Settings → Account → Security &amp; access → Personal API keys</b> and create a key. Read access is enough.
-          </li>
-          <li>Paste it here. Valet checks it with Linear, then keeps it in your system keyring, never in its own files.</li>
-        </ol>
-        <div className="row">
-          <input type="password" className="grow" placeholder="lin_api_..." value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && key && save()} />
-          <button className="primary" disabled={!key || busy} onClick={save}>
-            {busy ? 'Checking...' : 'Connect'}
-          </button>
-        </div>
+        <p className="muted">Sign in once and your open tickets show up here. Valet asks for read access only and keeps the sign-in in your system keyring.</p>
+        <button className="primary" disabled={busy} onClick={connect}>
+          {busy ? 'Opening Linear...' : 'Sign in with Linear'}
+        </button>
         {error && <div className="error small">{error}</div>}
-        <p className="muted small">Or start valet with LINEAR_API_KEY set.</p>
       </div>
     </div>
   )

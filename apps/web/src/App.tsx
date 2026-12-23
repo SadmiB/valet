@@ -8,7 +8,7 @@ import { TodoView, useTodo } from './Todo.tsx'
 import { ThemeToggle } from './Theme.tsx'
 import { buildLinkContext, LinkCtx, Markdown } from './Markdown.tsx'
 
-type Kind = 'review' | 'ship' | 'task'
+type Kind = 'review' | 'ship' | 'task' | 'chat'
 type Status = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
 
 interface RunEvent {
@@ -31,16 +31,21 @@ interface RunSummary {
   background?: { id: string; sessionId?: string }
 }
 
-const AUTO_REPO = 'auto: Claude finds it'
-
 function time(iso: string) {
   return new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+// Linear's sign-in comes back to /?view=todo, with an error if it failed. Read it once, then tidy the address.
+const landing = (() => {
+  const q = new URLSearchParams(location.search)
+  if (q.size) history.replaceState(null, '', location.pathname)
+  return { view: q.get('view') === 'todo' ? 'todo' : 'inbox', error: q.get('error') }
+})()
+
 export function App() {
   const [runs, setRuns] = useState<RunSummary[]>([])
-  // 'inbox' (home), null (chat), 'form', 'setup', or a run id.
-  const [selected, setSelected] = useState<string | null>('inbox')
+  // 'inbox' (home), null (new chat), 'todo', 'reviews', 'setup', or a run id.
+  const [selected, setSelected] = useState<string | null>(landing.view)
   // The inbox item to show when a background run hands over to its Claude session.
   const [focusKey, setFocusKey] = useState<{ key: string; at: number } | null>(null)
   const openSession = useCallback((sessionId: string) => {
@@ -74,7 +79,7 @@ export function App() {
   }, [loadSetup])
   const setupWarn = setup && needsSetup(setup)
 
-  // Poll faster while something is queued or running, so chat chips stay current.
+  // Poll faster while something is queued or running, so run statuses stay current.
   const live = runs.some((r) => r.status === 'running' || r.status === 'queued')
   useEffect(() => {
     refresh()
@@ -124,118 +129,19 @@ export function App() {
         {selected === 'setup' ? (
           setup && <SetupView data={setup} onChange={loadSetup} />
         ) : selected === 'todo' ? (
-          <TodoView data={todo.data} onData={todo.set} onOpenRun={setSelected} />
+          <TodoView data={todo.data} onData={todo.set} onOpenRun={setSelected} loginError={landing.error} />
         ) : selected === 'reviews' ? (
           <ReviewsView data={reviews.data} onData={reviews.set} onOpenRun={setSelected} />
         ) : selected === 'inbox' ? (
           <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} onOpenSession={openSession} />} extraUrls={reviewUrls} focusKey={focusKey} />
-        ) : selected === 'form' ? (
-          <NewRun
-            setup={setup}
-            onStarted={(id) => {
-              refresh()
-              setSelected(id)
-            }}
-          />
         ) : selected ? (
           <RunView key={selected} id={selected} onChange={refresh} onOpenSession={openSession} />
         ) : (
-          <ChatView setup={setup} runs={runs} onOpenRun={setSelected} onOpenForm={() => setSelected('form')} onRunsChanged={refresh} />
+          <ChatView onStarted={(id) => (refresh(), setSelected(id))} />
         )}
         </LinkCtx.Provider>
       </main>
     </div>
-  )
-}
-
-function NewRun({ setup, onStarted }: { setup: SetupData | null; onStarted: (id: string) => void }) {
-  const [kind, setKind] = useState<Kind>('review')
-  const [form, setForm] = useState<Record<string, string | boolean>>({ repo: '', dryRun: true })
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  const set = (k: string) => (e: { target: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement }) =>
-    setForm((f) => ({ ...f, [k]: e.target.type === 'checkbox' ? (e.target as HTMLInputElement).checked : e.target.value }))
-
-  async function submit(e: FormEvent) {
-    e.preventDefault()
-    setError(null)
-    setBusy(true)
-    try {
-      const { id } = await api<{ id: string }>('/api/runs', { method: 'POST', body: JSON.stringify({ kind, ...form }) })
-      onStarted(id)
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <form className="new-run" onSubmit={submit}>
-      <div className="tabs">
-        {(['review', 'ship', 'task'] as Kind[]).map((k) => (
-          <button type="button" key={k} className={k === kind ? 'on' : ''} onClick={() => setKind(k)}>
-            {k === 'review' ? 'Review MR' : k === 'ship' ? 'Ship ticket' : 'Quick task'}
-          </button>
-        ))}
-      </div>
-
-      {kind === 'review' && (
-        <>
-          <div className="hint">Review MR supports GitLab merge requests for now.</div>
-          <label>
-            Merge request
-            <input required placeholder="peter-park/group/repo!123 or MR URL" value={String(form.mr ?? '')} onChange={set('mr')} />
-          </label>
-          <label>
-            Profiles <small>optional: all, or e.g. security, terraform</small>
-            <input placeholder="auto-picked" value={String(form.profiles ?? '')} onChange={set('profiles')} />
-          </label>
-          <label>
-            Local clone <small>optional</small>
-            <input placeholder={AUTO_REPO} value={String(form.repo ?? '')} onChange={set('repo')} />
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={!!form.post} onChange={set('post')} /> Stage findings as GitLab draft notes
-          </label>
-        </>
-      )}
-
-      {kind === 'ship' && (
-        <>
-          <label>
-            Ticket <small>Linear, Jira, GitHub or GitLab issue: Claude finds where it lives</small>
-            <input required placeholder={setup?.ticketHint ?? 'IN-123'} value={String(form.ticket ?? '')} onChange={set('ticket')} />
-          </label>
-          <label>
-            Repo <small>optional</small>
-            <input placeholder={AUTO_REPO} value={String(form.repo ?? '')} onChange={set('repo')} />
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={!!form.dryRun} onChange={set('dryRun')} /> Dry run (stop before touching the tracker or git host)
-          </label>
-        </>
-      )}
-
-      {kind === 'task' && (
-        <>
-          <label>
-            Task
-            <textarea required rows={5} placeholder="Fix the lint errors in apps/foo of the valet repo" value={String(form.task ?? '')} onChange={set('task')} />
-          </label>
-          <label>
-            Repo <small>optional</small>
-            <input placeholder={AUTO_REPO} value={String(form.repo ?? '')} onChange={set('repo')} />
-          </label>
-        </>
-      )}
-
-      {error && <div className="error">{error}</div>}
-      <button className="go" disabled={busy}>
-        {busy ? 'Starting...' : 'Start'}
-      </button>
-    </form>
   )
 }
 

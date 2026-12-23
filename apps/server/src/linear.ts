@@ -1,106 +1,70 @@
-// My Todo: your open Linear issues, fetched with your personal API key, plus a suggested way to
-// tackle each one (mode, model, effort). The suggestion is fixed rules over the ticket's fields,
-// so it is instant, free and explainable; you can always change it before starting.
-//
-// The key is never written to valet's files: it comes from LINEAR_API_KEY or the system keyring
-// (secret-tool, the freedesktop Secret Service), where valet stores it when you paste it in.
-import { execFile, spawn } from 'node:child_process'
-import { promisify } from 'node:util'
+// My Todo: your open Linear issues, read through Linear's MCP server (see linearMcp.ts), plus a
+// suggested way to tackle each one (mode, model, effort). The suggestion is fixed rules over the
+// ticket's fields, so it is instant, free and explainable; you can always change it before starting.
+import { call, disconnect, isConnected } from './linearMcp.ts'
 import { listRuns } from './runs.ts'
 
-const run = promisify(execFile)
-// VALET_LINEAR_API points at a stand-in server for tests.
-const API = process.env.VALET_LINEAR_API ?? 'https://api.linear.app/graphql'
 const REFRESH_MS = Number(process.env.VALET_TODO_REFRESH_MS ?? 2 * 60_000)
-const KEYRING = ['service', 'valet', 'account', 'linear-api-key']
 
-// --- Key -------------------------------------------------------------------------------
+// --- Reading issues ------------------------------------------------------------------
 
-let keyCache: string | null | undefined
+// Lists come as an array, or as a page object when they can be long.
+const list = (v: any): any[] => (Array.isArray(v) ? v : Array.isArray(v?.items) ? v.items : [])
 
-async function getKey(): Promise<string | null> {
-  if (process.env.LINEAR_API_KEY) return process.env.LINEAR_API_KEY
-  if (keyCache !== undefined) return keyCache
-  try {
-    const { stdout } = await run('secret-tool', ['lookup', ...KEYRING], { timeout: 10_000 })
-    keyCache = stdout.trim() || null
-  } catch {
-    keyCache = null
+// What My Todo shows. The list call only returns a summary, so these come from a second call.
+const FIELDS = {
+  identifier: true, title: true, url: true, description: true, status: true, statusType: true, priority: true,
+  estimate: true, dueDate: true, createdAt: true, updatedAt: true, team: true, project: true, cycle: true,
+  labels: true, parentIssue: true,
+  subIssues: { select: { identifier: true, title: true, statusType: true } },
+}
+const PAGE = 50
+const MAX_PAGES = 6
+// Linear returns at most 10 full issues per call.
+const BATCH = 10
+
+/** Full issues by id, kept until the issue changes, so a refresh only reads what is new. */
+const known = new Map<string, { updatedAt: string; raw: any }>()
+
+async function openIssues(): Promise<any[]> {
+  const rows: any[] = []
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const res = await call<any>('ListIssues', {
+      view: { type: 'All' },
+      filter: { assignee: { $is: 'current' }, statusType: { $not: ['completed', 'canceled', 'duplicate'] } },
+      orderBy: 'updatedAt',
+      limit: PAGE,
+      skip: page * PAGE,
+    })
+    rows.push(...(res.issues ?? []))
+    if (!res.page?.hasMore) break
   }
-  return keyCache
+  const stale = rows.filter((r) => known.get(r.id)?.updatedAt !== r.updatedAt)
+  const batches: any[][] = []
+  for (let n = 0; n < stale.length; n += BATCH) batches.push(stale.slice(n, n + BATCH))
+  // A few at a time: quick on the first load without hammering Linear.
+  await Promise.all(
+    [0, 1, 2].map(async () => {
+      for (let b = batches.shift(); b; b = batches.shift()) {
+        const res = await call<any>('RetrieveEntities', { entities: b.map((r) => ({ type: 'Issue', id: r.identifier })), selectByType: { Issue: FIELDS } })
+        for (const e of res.entities ?? []) {
+          const row = b.find((r) => r.id === e.id)
+          if (row) known.set(e.id, { updatedAt: row.updatedAt, raw: e })
+        }
+      }
+    }),
+  )
+  const open = new Set(rows.map((r) => r.id))
+  for (const id of known.keys()) if (!open.has(id)) known.delete(id)
+  // An issue whose details did not come back still shows, with the summary fields.
+  return rows.map((r) => ({ ...r, ...known.get(r.id)?.raw }))
 }
 
-export function keySource(): 'env' | 'keyring' | null {
-  return process.env.LINEAR_API_KEY ? 'env' : keyCache ? 'keyring' : null
+export async function disconnectLinear(): Promise<void> {
+  await disconnect()
+  known.clear()
+  Object.assign(state, { configured: false, items: [], me: null, fetchedAt: null, error: null })
 }
-
-/** Checks the key against Linear, then keeps it in the system keyring. */
-export async function setKey(key: string): Promise<{ name: string }> {
-  const k = key.trim()
-  if (!/^lin_api_\w{20,}$/.test(k)) throw new Error('That does not look like a Linear personal API key (it starts with lin_api_).')
-  const me = await gql<{ viewer: { name: string } }>(k, 'query { viewer { name } }')
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn('secret-tool', ['store', '--label=valet: Linear API key', ...KEYRING], { stdio: ['pipe', 'ignore', 'pipe'] })
-    let err = ''
-    child.stderr.on('data', (d) => (err += d))
-    child.on('error', (e) => reject(new Error(`Could not reach the system keyring (${e.message}). Set LINEAR_API_KEY instead.`)))
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`The system keyring refused: ${err.trim() || `exit ${code}`}. Set LINEAR_API_KEY instead.`))))
-    child.stdin.end(k)
-  })
-  keyCache = k
-  state.fetchedAt = null
-  void refresh()
-  return { name: me.viewer.name }
-}
-
-export async function clearKey(): Promise<void> {
-  await run('secret-tool', ['clear', ...KEYRING], { timeout: 10_000 }).catch(() => {})
-  keyCache = null
-  Object.assign(state, { items: [], me: null, fetchedAt: null, error: null })
-}
-
-async function gql<T>(key: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const res = await fetch(API, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: key },
-    body: JSON.stringify({ query, variables }),
-    signal: AbortSignal.timeout(30_000),
-  })
-  const body = (await res.json().catch(() => ({}))) as { data?: T; errors?: { message: string }[] }
-  if (res.status === 401 || res.status === 403) throw new Error('Linear rejected the API key: create a new one and paste it again.')
-  if (body.errors?.length) throw new Error(`Linear: ${body.errors.map((e) => e.message).join('; ')}`)
-  if (!res.ok || !body.data) throw new Error(`Linear answered ${res.status}.`)
-  return body.data
-}
-
-// --- Issues --------------------------------------------------------------------------
-
-const ISSUE_FIELDS = `
-  id identifier title url description priority priorityLabel estimate dueDate createdAt updatedAt startedAt
-  state { name type color position }
-  team { key name }
-  project { name url }
-  cycle { number name startsAt endsAt }
-  labels { nodes { name color } }
-  parent { identifier title url }
-  children { nodes { identifier title state { type } } }`
-
-const LIST = `query($after: String) {
-  viewer {
-    name
-    assignedIssues(first: 50, after: $after, orderBy: updatedAt, filter: { state: { type: { nin: ["completed", "canceled"] } } }) {
-      pageInfo { hasNextPage endCursor }
-      nodes { ${ISSUE_FIELDS} }
-    }
-  }
-}`
-
-const COMMENTS = `query($id: String!) {
-  issue(id: $id) {
-    comments(first: 30) { nodes { body createdAt user { name } botActor { name } } }
-    relations(first: 20) { nodes { type relatedIssue { identifier title url state { name } } } }
-  }
-}`
 
 export type Mode = 'ship' | 'plan' | 'investigate'
 
@@ -124,11 +88,11 @@ export interface TodoItem {
   dueDate: string | null
   createdAt: string
   updatedAt: string
-  state: { name: string; type: string; color: string; position: number }
+  state: { name: string; type: string }
   team: string
-  project: { name: string; url: string } | null
-  cycle: { number: number; name: string | null; endsAt: string } | null
-  labels: { name: string; color: string }[]
+  project: string | null
+  cycle: string | null
+  labels: { name: string }[]
   parent: { identifier: string; title: string; url: string } | null
   subIssues: { identifier: string; title: string; done: boolean }[]
   acceptance: { total: number; done: number }
@@ -138,8 +102,8 @@ export interface TodoItem {
 }
 
 export interface TodoData {
+  /** False until you sign in to Linear. */
   configured: boolean
-  keySource: 'env' | 'keyring' | null
   me: string | null
   items: TodoItem[]
   fetchedAt: string | null
@@ -204,27 +168,42 @@ function acceptance(desc: string): { total: number; done: number } {
   return { total: boxes.length, done: boxes.filter((b) => /\[(x|X)\]/.test(b)).length }
 }
 
+const PRIORITY: Record<string, number> = { urgent: 1, high: 2, medium: 3, low: 4 }
+const SHIRT: Record<string, number> = { XS: 1, S: 2, M: 3, L: 5, XL: 8, XXL: 13, XXXL: 21 }
+
+/** "5 Points" -> 5; T-shirt sizes map to Linear's own point values. */
+function points(v: unknown): number | null {
+  if (typeof v === 'number') return v
+  const s = String(v ?? '').trim()
+  const n = s.match(/^\d+(\.\d+)?/)
+  return n ? Number(n[0]) : (SHIRT[s.toUpperCase()] ?? null)
+}
+
+/** An issue's link next to a known one: same workspace, other identifier. */
+const sibling = (url: string, identifier: string) => url.replace(/\/issue\/.*$/, `/issue/${identifier}`)
+
 function toItem(n: any): TodoItem {
+  const url = n.url ?? `https://linear.app/issue/${n.identifier}`
   const base = {
     id: n.id,
     identifier: n.identifier,
     title: n.title,
-    url: n.url,
-    description: n.description ?? '',
-    priority: n.priority ?? 0,
-    priorityLabel: n.priorityLabel ?? 'No priority',
-    estimate: n.estimate ?? null,
-    dueDate: n.dueDate ?? null,
-    createdAt: n.createdAt,
+    url,
+    description: typeof n.description === 'string' ? n.description : '',
+    priority: PRIORITY[String(n.priority ?? '').toLowerCase()] ?? 0,
+    priorityLabel: n.priority || 'No priority',
+    estimate: points(n.estimate),
+    dueDate: n.dueDate ? String(n.dueDate).slice(0, 10) : null,
+    createdAt: n.createdAt ?? n.updatedAt,
     updatedAt: n.updatedAt,
-    state: n.state,
+    state: { name: n.status ?? 'Unknown', type: n.statusType ?? 'unstarted' },
     team: n.team?.key ?? '',
-    project: n.project ? { name: n.project.name, url: n.project.url } : null,
-    cycle: n.cycle ? { number: n.cycle.number, name: n.cycle.name, endsAt: n.cycle.endsAt } : null,
-    labels: n.labels?.nodes ?? [],
-    parent: n.parent ?? null,
-    subIssues: (n.children?.nodes ?? []).map((c: any) => ({ identifier: c.identifier, title: c.title, done: ['completed', 'canceled'].includes(c.state?.type) })),
-    acceptance: acceptance(n.description ?? ''),
+    project: n.project?.name ?? null,
+    cycle: n.cycle?.name ?? null,
+    labels: list(n.labels).map((l) => ({ name: l.name })),
+    parent: n.parentIssue ? { identifier: n.parentIssue.identifier, title: n.parentIssue.title, url: sibling(url, n.parentIssue.identifier) } : null,
+    subIssues: list(n.subIssues).map((c) => ({ identifier: c.identifier, title: c.title, done: ['completed', 'canceled', 'duplicate'].includes(c.statusType) })),
+    acceptance: acceptance(typeof n.description === 'string' ? n.description : ''),
   }
   return { ...base, suggestion: suggest(base), runs: [] }
 }
@@ -233,7 +212,7 @@ function toItem(n: any): TodoItem {
 const STATE_ORDER: Record<string, number> = { started: 0, unstarted: 1, triage: 2, backlog: 3 }
 const prio = (p: number) => (p === 0 ? 9 : p)
 
-const state: TodoData = { configured: false, keySource: null, me: null, items: [], fetchedAt: null, refreshing: false, error: null }
+const state: TodoData = { configured: false, me: null, items: [], fetchedAt: null, refreshing: false, error: null }
 let inflight: Promise<void> | null = null
 
 export function refresh(): Promise<void> {
@@ -241,20 +220,10 @@ export function refresh(): Promise<void> {
   state.refreshing = true
   inflight = (async () => {
     try {
-      const key = await getKey()
-      state.configured = !!key
-      state.keySource = keySource()
-      if (!key) return
-      const nodes: any[] = []
-      let after: string | null = null
-      let me = ''
-      for (let page = 0; page < 6; page++) {
-        const data: any = await gql(key, LIST, { after })
-        me = data.viewer.name
-        nodes.push(...data.viewer.assignedIssues.nodes)
-        if (!data.viewer.assignedIssues.pageInfo.hasNextPage) break
-        after = data.viewer.assignedIssues.pageInfo.endCursor
-      }
+      state.configured = await isConnected()
+      if (!state.configured) return
+      const [nodes, who] = await Promise.all([openIssues(), state.me ? null : call<any>('GetCurrentUser', {})])
+      const me = who?.user?.name ?? state.me
       const items = nodes
         .map(toItem)
         .sort(
@@ -267,6 +236,8 @@ export function refresh(): Promise<void> {
       Object.assign(state, { me, items, fetchedAt: new Date().toISOString(), error: null })
     } catch (err) {
       state.error = (err as Error).message
+      // An expired sign-in shows the Connect screen again.
+      state.configured = await isConnected()
     } finally {
       state.refreshing = false
       inflight = null
@@ -292,24 +263,32 @@ export async function getTodo(): Promise<TodoData> {
 
 export interface TicketDetail {
   comments: { author: string; body: string; createdAt: string }[]
-  relations: { type: string; identifier: string; title: string; url: string; state: string }[]
+  relations: { type: string; identifier: string; title: string; url: string }[]
 }
 
 export async function ticketDetail(id: string): Promise<TicketDetail> {
-  const key = await getKey()
-  if (!key) throw new Error('Linear is not connected.')
-  const data: any = await gql(key, COMMENTS, { id })
+  const item = state.items.find((t) => t.id === id)
+  if (!item) throw new Error('That ticket is not in your list. Refresh and try again.')
+  const res = await call<any>('RetrieveEntities', {
+    entities: [{ type: 'Issue', id: item.identifier }],
+    selectByType: { Issue: { comments: { select: { body: true, author: true, createdAt: true } }, relations: true } },
+  })
+  const issue = res.entities?.[0] ?? {}
+  const withReplies = list(issue.comments).flatMap((c) => [c, ...list(c.replies)])
   return {
-    comments: (data.issue?.comments?.nodes ?? [])
-      .map((c: any) => ({ author: c.user?.name ?? c.botActor?.name ?? 'someone', body: c.body ?? '', createdAt: c.createdAt }))
-      .sort((a: any, b: any) => a.createdAt.localeCompare(b.createdAt)),
-    relations: (data.issue?.relations?.nodes ?? []).map((r: any) => ({
-      type: r.type,
-      identifier: r.relatedIssue.identifier,
-      title: r.relatedIssue.title,
-      url: r.relatedIssue.url,
-      state: r.relatedIssue.state?.name ?? '',
-    })),
+    comments: withReplies
+      .filter((c) => c.body)
+      .map((c) => ({ author: c.author?.name ?? 'someone', body: String(c.body), createdAt: c.createdAt ?? '' }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    relations: list(issue.relations)
+      .filter((r) => r.issue?.identifier)
+      .map((r) => ({
+        // "blockedBy" -> "blocked by"
+        type: String(r.relationType ?? 'related').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(),
+        identifier: r.issue.identifier,
+        title: r.issue.title ?? '',
+        url: sibling(item.url, r.issue.identifier),
+      })),
   }
 }
 
@@ -326,8 +305,8 @@ export async function ticketText(identifier: string): Promise<string> {
       `State: ${i.state.name}`,
       `Priority: ${i.priorityLabel}`,
       i.estimate !== null ? `Estimate: ${i.estimate}` : '',
-      i.project ? `Project: ${i.project.name}` : '',
-      i.cycle ? `Cycle: ${i.cycle.name ?? i.cycle.number}` : '',
+      i.project ? `Project: ${i.project}` : '',
+      i.cycle ? `Cycle: ${i.cycle}` : '',
       i.labels.length ? `Labels: ${i.labels.map((l) => l.name).join(', ')}` : '',
       i.parent ? `Parent: ${i.parent.identifier} ${i.parent.title}` : '',
       i.dueDate ? `Due: ${i.dueDate}` : '',
@@ -338,7 +317,7 @@ export async function ticketText(identifier: string): Promise<string> {
     '## Description',
     i.description || '(none)',
     i.subIssues.length ? `\n## Sub-issues\n${i.subIssues.map((s) => `- [${s.done ? 'x' : ' '}] ${s.identifier} ${s.title}`).join('\n')}` : null,
-    d?.relations.length ? `\n## Related\n${d.relations.map((r) => `- ${r.type}: ${r.identifier} ${r.title} (${r.state})`).join('\n')}` : null,
+    d?.relations.length ? `\n## Related\n${d.relations.map((r) => `- ${r.type}: ${r.identifier} ${r.title}`).join('\n')}` : null,
     d?.comments.length ? `\n## Comments\n${d.comments.map((c) => `**${c.author}** (${c.createdAt.slice(0, 10)}):\n${c.body}`).join('\n\n')}` : null,
   ]
     .filter((s) => s !== null)
