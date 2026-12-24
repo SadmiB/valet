@@ -8,7 +8,7 @@ import { TodoView, useTodo } from './Todo.tsx'
 import { ThemeToggle } from './Theme.tsx'
 import { buildLinkContext, LinkCtx, Markdown } from './Markdown.tsx'
 
-type Kind = 'review' | 'ship' | 'task' | 'chat'
+type Kind = 'review' | 'ship' | 'task' | 'chat' | 'check'
 type Status = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
 
 interface RunEvent {
@@ -131,7 +131,7 @@ export function App() {
         ) : selected === 'todo' ? (
           <TodoView data={todo.data} onData={todo.set} onOpenRun={setSelected} loginError={landing.error} />
         ) : selected === 'reviews' ? (
-          <ReviewsView data={reviews.data} onData={reviews.set} onOpenRun={setSelected} />
+          <ReviewsView data={reviews.data} sessions={inbox.data?.items ?? []} onData={reviews.set} onOpenRun={setSelected} onOpenSession={openSession} />
         ) : selected === 'inbox' ? (
           <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} onOpenSession={openSession} />} extraUrls={reviewUrls} focusKey={focusKey} />
         ) : selected ? (

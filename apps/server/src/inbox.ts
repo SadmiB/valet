@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { isReviewRun } from './reviewRuns.ts'
 import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from './runs.ts'
 import { REPO_ROOT } from './settings.ts'
 import { allDomains, domainOf, lastError, sorting, sortPending } from './domains.ts'
@@ -51,7 +52,7 @@ export interface InboxItem {
   project?: string
   /** Initiative the session belongs to: suggested by a model, or set by you. */
   domain?: string
-  domainSource?: 'manual' | 'auto'
+  domainSource?: 'manual' | 'auto' | 'rule'
   /** Claude's own name for the session; `title` is the written or your title (see titles.ts). */
   rawTitle?: string
   titleSource?: 'manual' | 'auto' | 'raw'
@@ -491,7 +492,8 @@ export async function listInbox(): Promise<InboxList> {
   const dismissed = readDismissed()
   const items = cache.items
     .map((i) => {
-      const d = domainOf(i.key)
+      const from = getRun(i.runId ?? i.fromRun ?? '')
+      const d = domainOf(i.key, !!from && isReviewRun(from.input))
       const t = textOf({ key: i.key, sig: i.sig, title: i.title, working: LIVE.has(i.state) })
       return {
         ...i,
@@ -507,7 +509,7 @@ export async function listInbox(): Promise<InboxList> {
     // Working sessions on top, then what needs you, then the rest; newest first inside each.
     .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || Number(b.needsYou) - Number(a.needsYou) || RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt))
   // Name domains for new sessions in the background; the list refreshes when it is done.
-  sortPending(items, invalidate)
+  sortPending(items.filter((i) => i.domainSource !== 'rule'), invalidate)
   // Write titles and status lines for new sessions and new turns, also in the background.
   writePending(
     cache.items.map((i) => ({ key: i.key, sig: i.sig, title: i.title, intent: i.intent, detail: i.detail, working: LIVE.has(i.state) })),

@@ -8,7 +8,14 @@ export const WORKFLOWS = path.join(REPO_ROOT, '.claude/workflows')
 // Where local clones live: runs without a repo start here and find (or clone) the right one.
 export const WORKSPACE = process.env.VALET_WORKSPACE ?? path.join(homedir(), 'Workspace')
 
-export type RunKind = 'review' | 'ship' | 'task' | 'chat'
+export type RunKind = 'review' | 'ship' | 'task' | 'chat' | 'check'
+
+/** How a review session ends, per MR (the same words review-mr uses). */
+export const VERDICTS = ['approve-with-comments', 'approve', 'request-changes'] as const
+export type Verdict = (typeof VERDICTS)[number]
+
+/** "group/repo!123" from an MR URL or ref. */
+export const mrRef = (mr: string) => mr.trim().replace(/^https:\/\/[^/]+\/(.+)\/-\/merge_requests\/(\d+).*$/, '$1!$2')
 
 export interface RunInput {
   kind: RunKind
@@ -22,6 +29,14 @@ export interface RunInput {
   task?: string
   /** For a chat: your first message, sent to Claude word for word. */
   message?: string
+  /** Set for work started on the Reviews page; it gets its own domain in the inbox. */
+  origin?: 'reviews'
+  check?: 'review' | 'threads' | 'approval'
+  /** Started by auto review, not by a click. */
+  auto?: boolean
+  /** The MRs it is about, each at the commit you saw. */
+  mrs?: { ref: string; sha: string }[]
+  title?: string
   /** Claude model alias (fable, opus, sonnet, haiku) or full name; default: your Claude Code default. */
   model?: string
   /** Effort level: low, medium, high, xhigh, max; default: your Claude Code default. */
@@ -92,9 +107,9 @@ export function prepare(input: RunInput): PreparedRun {
       }
       if (input.post) args.post = true
       return {
-        title: `Review ${mr}`,
+        title: input.title ?? `Review ${mrRef(mr)}`,
         cwd: repo ?? WORKSPACE,
-        prompt: workflowPrompt('review-mr', args, 'Then reply with the verdict and a short list of the findings.'),
+        prompt: workflowPrompt('review-mr', args, `Then reply with the verdict and a short list of the findings. End with one line in exactly this form, with the workflow's verdict (${VERDICTS.join(', ')}):\nVERDICT ${mrRef(mr)} <verdict>: <the one reason that matters most>`),
       }
     }
     case 'ship': {
@@ -115,6 +130,11 @@ export function prepare(input: RunInput): PreparedRun {
         cwd: repo ?? WORKSPACE,
         prompt: workflowPrompt('ship-ticket', args, 'Then reply with the repo it used, the draft MR/PR link (if any) and what is still open.'),
       }
+    }
+    case 'check': {
+      // Written by valet itself (reviewRuns.ts) and already complete.
+      if (!input.task || !input.title) throw new Error('Nothing to check.')
+      return { title: input.title, cwd: WORKSPACE, prompt: input.task }
     }
     case 'chat': {
       const message = input.message?.trim()

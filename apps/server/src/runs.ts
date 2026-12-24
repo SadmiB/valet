@@ -33,6 +33,8 @@ export interface Run {
   system?: string
   /** Set when the run is a Claude background session: it outlives valet and shows in the inbox. */
   background?: { id: string; sessionId?: string }
+  /** Part of a bulk start: at most VALET_MAX_PARALLEL of these run at once. */
+  batch?: boolean
 }
 
 // "background" (default): runs are `claude --bg` sessions, managed by Claude Code itself, so they
@@ -59,7 +61,9 @@ for (const f of readdirSync(DATA_DIR).filter((f) => f.endsWith('.json'))) {
   try {
     const run = JSON.parse(readFileSync(path.join(DATA_DIR, f), 'utf8')) as Run
     // Background runs live on in Claude Code: syncBackground() updates them from the session list.
-    if (!run.background && (run.status === 'running' || run.status === 'queued')) run.status = 'stopped'
+    // A bulk run still waiting for its turn keeps its place.
+    const waiting = run.batch && run.status === 'queued' && RUN_MODE === 'background'
+    if (!run.background && !waiting && (run.status === 'running' || run.status === 'queued')) run.status = 'stopped'
     runs.set(run.id, run)
   } catch {
     /* skip unreadable file */
@@ -129,7 +133,7 @@ export function getRun(id: string): Run | undefined {
   return runs.get(id)
 }
 
-export function startRun(input: RunInput): Run {
+export function startRun(input: RunInput, opts: { queue?: boolean } = {}): Run {
   checkModelEffort(input)
   const prepared = prepare(input)
   const run: Run = {
@@ -144,6 +148,13 @@ export function startRun(input: RunInput): Run {
     system: prepared.system,
   }
   runs.set(run.id, run)
+  if (RUN_MODE === 'background' && opts.queue) {
+    run.batch = true
+    push(run, 'status', 'Queued')
+    save(run)
+    void pumpBatch()
+    return run
+  }
   if (RUN_MODE === 'background') {
     run.status = 'running'
     push(run, 'status', 'Starting a Claude background session')
@@ -219,6 +230,37 @@ export function syncBackground(rows: { id?: string; status?: string; state?: str
     }
   }
 }
+
+// --- Bulk starts in background mode ---------------------------------------------
+// Claude Code runs as many background sessions as it is given, so valet spaces a bulk start out.
+
+const waiting = () => [...runs.values()].filter((r) => r.batch && r.status === 'queued' && !queue.includes(r.id)).sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+/** When each run was launched: for its first minute the session list may not show it as busy yet. */
+const launched = new Map<string, number>()
+let pumping = false
+
+async function pumpBatch(): Promise<void> {
+  if (pumping || !waiting().length) return
+  pumping = true
+  try {
+    const rows = await sessionRows()
+    const going = () =>
+      [...runs.values()].filter((r) => r.batch && (Date.now() - (launched.get(r.id) ?? 0) < 60_000 || (r.status === 'running' && (!r.background || !rows.length || rows.some((x) => x.id === r.background!.id))))).length
+    if (rows.length) syncBackground(rows)
+    // Read the queue again each time: you may have cancelled some meanwhile.
+    for (let next = waiting()[0]; next && going() < MAX_PARALLEL; next = waiting()[0]) {
+      next.status = 'running'
+      next.startedAt = new Date().toISOString()
+      launched.set(next.id, Date.now())
+      push(next, 'status', 'Starting a Claude background session')
+      save(next)
+      void startBackground(next)
+    }
+  } finally {
+    pumping = false
+  }
+}
+setInterval(() => void pumpBatch(), 15_000).unref()
 
 const active = () => [...runs.values()].filter((r) => r.status === 'running').length
 

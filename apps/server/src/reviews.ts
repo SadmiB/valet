@@ -60,6 +60,8 @@ export interface ReviewMr {
   /** One line on why it has this status. */
   reason: string
   needsYou: boolean
+  /** Nothing stands in the way of your approval except your own look at it. */
+  candidate: boolean
 }
 
 export interface ReviewsData {
@@ -225,6 +227,14 @@ export function classify(node: any, me: string): ReviewMr {
     status,
     reason,
     needsYou: status === 'rereview' || status === 'pending',
+    candidate:
+      !node.draft &&
+      !node.conflicts &&
+      !approvedByMe &&
+      !!node.userPermissions?.canApprove &&
+      node.headPipeline?.status?.toLowerCase() === 'success' &&
+      counts.mineOpen + counts.othersOpen === 0 &&
+      String(node.detailedMergeStatus ?? '').toLowerCase() !== 'requested_changes',
   }
 }
 

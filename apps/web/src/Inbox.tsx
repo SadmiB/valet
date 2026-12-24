@@ -27,7 +27,7 @@ export interface InboxItem {
   replyNote?: string
   project?: string
   domain?: string
-  domainSource?: 'manual' | 'auto'
+  domainSource?: 'manual' | 'auto' | 'rule'
   fromRun?: string
 }
 
@@ -441,7 +441,7 @@ function Detail({
   const isRun = !!i.runId
   const NEW = '\u0000new'
   const domainPicker = (
-    <label className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
+    <label className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domainSource === 'rule' ? 'Started from Reviews' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
       Domain
       <select
         value={i.domain ?? ''}

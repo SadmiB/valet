@@ -7,10 +7,12 @@ import path from 'node:path'
 import { REPO_ROOT, type RunInput } from './prompts.ts'
 import { DEFAULT_HOST_URL, TICKET_HINT } from './settings.ts'
 import { hostAuth, hostLogin, installTool, packageManager, toolStatus, trackerAccess } from './tools.ts'
+import { autoStatus, setAuto } from './autoReview.ts'
+import { cancelQueued, reviewsView, startReviews, type ReviewMode } from './reviewRuns.ts'
 import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
 import { listRepos } from './repos.ts'
 import { dismiss, forReal, history, listInbox, remove, renameItem, reply, restore, stop } from './inbox.ts'
-import { approve, getReviews, merge, refresh, unapprove } from './reviews.ts'
+import { approve, merge, refresh, unapprove } from './reviews.ts'
 import { renameDomain, resetAuto, setDomain } from './domains.ts'
 import { disconnectLinear, getTodo, refresh as refreshTodo, ticketDetail, ticketText, type Mode } from './linear.ts'
 import { finishLogin, startLogin } from './linearMcp.ts'
@@ -121,12 +123,40 @@ app.post('/api/inbox/for-real', async (c) => {
 
 // --- Reviews: open MRs where you are a reviewer -----------------------------
 
-app.get('/api/reviews', (c) => c.json(getReviews()))
+const reviewsPage = () => ({ ...reviewsView(), auto: autoStatus() })
+
+app.get('/api/reviews', (c) => c.json(reviewsPage()))
 
 app.post('/api/reviews/refresh', async (c) => {
   await refresh()
-  return c.json(getReviews())
+  return c.json(reviewsPage())
 })
+
+/** Starts read-only review work on one MR or many: a review, a check of your threads, or an approval check. */
+app.post('/api/reviews/start', async (c) => {
+  try {
+    const { keys, mode } = (await c.req.json()) as { keys?: string[]; mode?: ReviewMode }
+    if (!Array.isArray(keys) || !keys.length) return c.json({ error: 'Pick at least one MR.' }, 400)
+    if (!['review', 'threads', 'auto', 'approval'].includes(mode ?? '')) return c.json({ error: 'Unknown mode' }, 400)
+    const started = startReviews(keys, mode!)
+    return c.json({ ...reviewsPage(), ...started }, 201)
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+/** Turns auto review on or off, or changes its daily limit. */
+app.post('/api/reviews/auto', async (c) => {
+  try {
+    const { enabled, perDay } = (await c.req.json()) as { enabled?: boolean; perDay?: number }
+    await setAuto({ enabled: typeof enabled === 'boolean' ? enabled : undefined, perDay })
+    return c.json(reviewsPage())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/reviews/cancel-queued', (c) => c.json({ cancelled: cancelQueued(), ...reviewsPage() }))
 
 // --- My Todo: Linear issues assigned to you ------------------------------------------
 
@@ -202,7 +232,7 @@ app.post('/api/reviews/:action{approve|unapprove|merge}', async (c) => {
     if (!key) return c.json({ error: 'key is required' }, 400)
     const action = c.req.param('action')
     const done = action === 'approve' ? await approve(key) : action === 'unapprove' ? await unapprove(key) : await merge(key)
-    return c.json({ ...getReviews(), done: done ?? action })
+    return c.json({ ...reviewsPage(), done: done ?? action })
   } catch (err) {
     return fail(c, err)
   }

@@ -552,3 +552,20 @@ button.project-name { display: flex; align-items: center; }
 .project-name .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .project-name .caret, .project-name .count { flex: none; }
 .project-name .caret { margin-right: 4px; }
+
+/* Reviews: bulk picker, work in progress, verdicts */
+.review-tools { flex-wrap: wrap; justify-content: flex-end; }
+.bulk-list { display: flex; flex-direction: column; }
+.bulk-row { display: flex; flex-direction: row; align-items: flex-start; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--text); }
+.bulk-row:hover { background: var(--panel-2); }
+.bulk-row input { flex: none; width: 16px; height: 16px; margin: 4px 0 0; }
+.bulk-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 15px; }
+.bulk-text .meta { font-size: 13px; color: var(--muted); }
+.pill.going { cursor: pointer; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.pill.going:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.verdict { margin: 4px 0 8px; }
+.auto-dot { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--muted); }
+.auto-dot.on { background: var(--ok); }
+.auto-limit { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 14px; }
+.auto-limit select { width: auto; padding: 6px 8px; }
+.review-tools input.review-search { flex: 0 1 220px; min-width: 180px; }

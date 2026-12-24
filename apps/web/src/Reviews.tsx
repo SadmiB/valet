@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
+import type { InboxItem } from './Inbox.tsx'
 import { Markdown } from './Markdown.tsx'
 
 type ReviewStatus = 'rereview' | 'pending' | 'waiting' | 'approved' | 'draft'
@@ -49,6 +50,39 @@ interface ReviewMr {
   squash: boolean
   removeBranch: boolean
   can: { approve: boolean; merge: boolean }
+  /** Green, no conflicts, no open threads: only your own look is missing. */
+  candidate: boolean
+  /** Valet's latest work on this MR. */
+  valet?: MrRun
+}
+
+type Verdict = 'approve' | 'approve-with-comments' | 'request-changes'
+
+interface MrRun {
+  id: string
+  what: 'review' | 'threads' | 'approval'
+  status: string
+  startedAt: string
+  auto: boolean
+  verdict?: Verdict
+  reason?: string
+  stale: boolean
+}
+
+type Mode = 'review' | 'threads' | 'auto' | 'approval'
+
+const WHAT: Record<MrRun['what'], string> = { review: 'Review', threads: 'Thread check', approval: 'Approval check' }
+const VERDICT: Record<Verdict, { label: string; tone: string }> = {
+  approve: { label: 'approve', tone: 'ok' },
+  'approve-with-comments': { label: 'approve with comments', tone: 'ok' },
+  'request-changes': { label: 'request changes', tone: 'warn' },
+}
+const isLive = (r?: { status: string }) => r?.status === 'running' || r?.status === 'queued'
+
+/** Work going on right now on an MR, and how to open it. */
+interface Going {
+  label: string
+  open: () => void
 }
 
 export interface ReviewsData {
@@ -58,6 +92,8 @@ export interface ReviewsData {
   fetchedAt: string | null
   refreshing: boolean
   error: string | null
+  work: { running: number; queued: number }
+  auto: { enabled: boolean; perDay: number; since: string | null; today: number; held: number; error: string | null }
 }
 
 const GROUPS: { status: ReviewStatus; label: string }[] = [
@@ -90,7 +126,7 @@ export function useReviews(): { data: ReviewsData | null; set: (d: ReviewsData) 
           if (stop) return
           setData(d)
           // Poll quickly while the first fetch from GitLab is running, then once a minute.
-          timer = setTimeout(load, d.refreshing ? 3000 : 60_000)
+          timer = setTimeout(load, d.refreshing ? 3000 : d.work.running + d.work.queued ? 10_000 : 60_000)
         })
         .catch(() => !stop && (timer = setTimeout(load, 60_000)))
     load()
@@ -102,7 +138,22 @@ export function useReviews(): { data: ReviewsData | null; set: (d: ReviewsData) 
   return { data, set: setData }
 }
 
-export function ReviewsView({ data, onData, onOpenRun }: { data: ReviewsData | null; onData: (d: ReviewsData) => void; onOpenRun: (id: string) => void }) {
+export function ReviewsView({
+  data,
+  sessions,
+  onData,
+  onOpenRun,
+  onOpenSession,
+}: {
+  data: ReviewsData | null
+  /** Inbox items: a review started in the chat or a terminal shows on its MR too. */
+  sessions: InboxItem[]
+  onData: (d: ReviewsData) => void
+  onOpenRun: (id: string) => void
+  onOpenSession: (sessionId: string) => void
+}) {
+  const [bulk, setBulk] = useState<'auto' | 'approval' | null>(null)
+  const [settings, setSettings] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [hidden, setHidden] = useState<Set<ReviewStatus>>(new Set(['draft']))
   const [query, setQuery] = useState('')
@@ -111,6 +162,19 @@ export function ReviewsView({ data, onData, onOpenRun }: { data: ReviewsData | n
   const q = query.trim().toLowerCase()
   const match = (m: ReviewMr) => !q || `${m.ref} ${m.title} ${m.author} ${m.authorName}`.toLowerCase().includes(q)
   const groups = GROUPS.map((g) => ({ ...g, items: (data?.items ?? []).filter((m) => m.status === g.status && match(m)) }))
+  const matching = (data?.items ?? []).filter(match)
+  const toReview = matching.filter((m) => m.needsYou)
+  const candidates = matching.filter((m) => m.candidate)
+
+  const outside = useMemo(() => sessions.filter((i) => i.state === 'working' && i.key.startsWith('claude:') && /\breview/i.test(`${i.title} ${i.intent ?? ''}`)), [sessions])
+  const goingOn = (m: ReviewMr): Going | null => {
+    if (m.valet && isLive(m.valet)) return { label: `${WHAT[m.valet.what]} ${m.valet.status === 'queued' ? 'queued' : 'in progress'}`, open: () => onOpenRun(m.valet!.id) }
+    const name = new RegExp(`(^|[^\\w-])${m.ref.split('/').pop()!.replace(/[.]/g, '\\.')}(?!\\d)`)
+    // What you asked for, not every MR the session happens to mention.
+    const s = outside.find((i) => name.test(i.intent ?? i.title) || new RegExp(`${m.url.replace(/[.]/g, '\\.')}(?!\\d)`).test(i.intent ?? ''))
+    return s ? { label: 'Review in progress', open: () => onOpenSession(s.key.slice('claude:'.length)) } : null
+  }
+  const work = data?.work
   const visible = groups.flatMap((g) => (hidden.has(g.status) ? [] : g.items))
   const selected = data?.items.find((m) => m.key === selectedKey) ?? visible[0] ?? null
 
@@ -142,13 +206,37 @@ export function ReviewsView({ data, onData, onOpenRun }: { data: ReviewsData | n
             Open GitLab MRs where you are a reviewer{data?.me ? ` (@${data.me})` : ''}.{' '}
             {data?.fetchedAt ? `Updated ${ago(data.fetchedAt)}.` : ''} Keys: <kbd>j</kbd> <kbd>k</kbd> move, <kbd>g</kbd> open in GitLab.
           </p>
+          {data?.auto.enabled && (data.auto.held > 0 || data.auto.error) && (
+            <p className="small tone-warn">
+              {data.auto.error ?? `Auto review reached today's limit of ${data.auto.perDay}: ${data.auto.held} new MR${data.auto.held === 1 ? ' waits' : 's wait'} until tomorrow.`}
+            </p>
+          )}
+          {work && work.running + work.queued > 0 && (
+            <p className="small">
+              Valet is working on your reviews: {work.running} running{work.queued ? `, ${work.queued} queued` : ''}.{' '}
+              {work.queued > 0 && (
+                <button className="link small" onClick={() => api<ReviewsData>('/api/reviews/cancel-queued', { method: 'POST' }).then(onData)}>
+                  Cancel the queued ones
+                </button>
+              )}
+            </p>
+          )}
           {notice && (
             <p className="notice small" onClick={() => setNotice(null)}>
               ✓ {notice}
             </p>
           )}
         </div>
-        <div className="row">
+        <div className="row review-tools">
+          <button className={`ghost ${bulk === 'auto' ? 'primary' : ''}`} disabled={!toReview.length} onClick={() => (setSettings(false), setBulk(bulk === 'auto' ? null : 'auto'))}>
+            Review all ({toReview.length})
+          </button>
+          <button className={`ghost ${bulk === 'approval' ? 'primary' : ''}`} disabled={!candidates.length} onClick={() => (setSettings(false), setBulk(bulk === 'approval' ? null : 'approval'))}>
+            Approval candidates ({candidates.length})
+          </button>
+          <button className={`ghost ${settings ? 'primary' : ''}`} disabled={!data} onClick={() => (setBulk(null), setSettings(!settings))}>
+            <i className={`auto-dot ${data?.auto.enabled ? 'on' : ''}`} /> Auto review: {data?.auto.enabled ? 'on' : 'off'}
+          </button>
           <input className="review-search" placeholder="Filter: repo, title, author" value={query} onChange={(e) => setQuery(e.target.value)} />
           <button
             className="ghost"
@@ -175,7 +263,7 @@ export function ReviewsView({ data, onData, onOpenRun }: { data: ReviewsData | n
                       {hidden.has(g.status) ? '▸' : '▾'} {g.label} ({g.items.length})
                     </button>
                     {!hidden.has(g.status) &&
-                      g.items.map((m) => <Row key={m.key} mr={m} selected={m.key === selected?.key} onSelect={() => setSelectedKey(m.key)} />)}
+                      g.items.map((m) => <Row key={m.key} mr={m} going={goingOn(m)} selected={!bulk && !settings && m.key === selected?.key} onSelect={() => (setBulk(null), setSettings(false), setSelectedKey(m.key))} />)}
                   </div>
                 ),
             )
@@ -183,14 +271,185 @@ export function ReviewsView({ data, onData, onOpenRun }: { data: ReviewsData | n
           {data?.fetchedAt && !data.items.length && <p className="muted small">No open MRs where you are a reviewer.</p>}
         </div>
         <div className="inbox-detail-pane">
-          {selected ? <Detail key={selected.key} mr={selected} me={data?.me ?? ''} onOpenRun={onOpenRun} onData={onData} onNotice={setNotice} /> : <div className="muted inbox-empty">Pick an MR on the left.</div>}
+          {settings && data ? (
+            <AutoSettings auto={data.auto} onData={onData} onClose={() => setSettings(false)} />
+          ) : bulk ? (
+            <Bulk
+              key={bulk}
+              mode={bulk}
+              mrs={bulk === 'auto' ? toReview : candidates}
+              goingOn={goingOn}
+              onClose={() => setBulk(null)}
+              onStarted={(d, text) => {
+                onData(d)
+                setNotice(text)
+                setBulk(null)
+              }}
+            />
+          ) : selected ? <Detail key={selected.key} mr={selected} going={goingOn(selected)} me={data?.me ?? ''} onOpenRun={onOpenRun} onData={onData} onNotice={setNotice} /> : <div className="muted inbox-empty">Pick an MR on the left.</div>}
         </div>
       </div>
     </div>
   )
 }
 
-function Row({ mr: m, selected, onSelect }: { mr: ReviewMr; selected: boolean; onSelect: () => void }) {
+/** Auto review: what it does, its daily limit, and one button to turn it on or off. */
+function AutoSettings({ auto, onData, onClose }: { auto: ReviewsData['auto']; onData: (d: ReviewsData) => void; onClose: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function change(body: { enabled?: boolean; perDay?: number }) {
+    setBusy(true)
+    setError(null)
+    try {
+      onData(await api<ReviewsData>('/api/reviews/auto', { method: 'POST', body: JSON.stringify(body) }))
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="detail">
+      <div className="detail-bar">
+        <div className="detail-title">
+          <span className={`state ${auto.enabled ? 'done' : ''}`}>{auto.enabled ? 'On' : 'Off'}</span>
+          <h3>Auto review</h3>
+        </div>
+        <p className="muted small">
+          {auto.enabled ? `On since ${ago(auto.since)}. ${auto.today} of ${auto.perDay} reviews used today.` : 'Valet reviews new MRs by itself, so the verdict is there when you open them.'}
+        </p>
+        <div className="row inbox-actions">
+          <button className={auto.enabled ? 'ghost danger' : 'primary'} disabled={busy} onClick={() => change({ enabled: !auto.enabled })}>
+            {busy ? 'Saving...' : auto.enabled ? 'Turn off' : 'Turn on'}
+          </button>
+          <label className="auto-limit">
+            At most
+            <select value={auto.perDay} disabled={busy} onChange={(e) => change({ perDay: Number(e.target.value) })}>
+              {[...new Set([3, 5, 10, 20, auto.perDay])]
+                .sort((a, b) => a - b)
+                .map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+            </select>
+            a day
+          </label>
+          <button className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {error && <div className="error small">{error}</div>}
+      </div>
+      <div className="detail-body">
+        <ul className="plain">
+          <li>Picks up MRs that newly ask for your review, and drafts once they are ready. MRs already waiting when you turn it on are left alone: use Review all for those.</li>
+          <li>Each MR gets one full review with the expert panel. Later pushes mark the verdict as older; they do not start another review.</li>
+          <li>It looks for new MRs every few minutes while valet runs, and at most 3 reviews run at once.</li>
+          <li>Read-only: it posts, approves and merges nothing on GitLab.</li>
+          <li>Turning it off stops new pickups. Reviews already started or queued go on.</li>
+        </ul>
+      </div>
+    </div>
+  )
+}
+
+/** Pick MRs for one read-only pass over many: nothing starts before you press the button. */
+function Bulk({
+  mode,
+  mrs,
+  goingOn,
+  onClose,
+  onStarted,
+}: {
+  mode: 'auto' | 'approval'
+  mrs: ReviewMr[]
+  goingOn: (m: ReviewMr) => Going | null
+  onClose: () => void
+  onStarted: (d: ReviewsData, text: string) => void
+}) {
+  // Already covered: being worked on, or it has a verdict for the current commit.
+  const covered = (m: ReviewMr) => (goingOn(m) ? 'in progress' : m.valet?.verdict && !m.valet.stale ? `verdict: ${VERDICT[m.valet.verdict].label}` : null)
+  const [off, setOff] = useState<Set<string>>(() => new Set(mrs.filter(covered).map((m) => m.key)))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const picked = mrs.filter((m) => !off.has(m.key) && !goingOn(m))
+  const plan = (m: ReviewMr) => (mode === 'approval' ? 'approval check' : m.counts.mineOpen + m.counts.mineResolved ? 'check of your threads' : 'full review')
+
+  async function start() {
+    setBusy(true)
+    setError(null)
+    try {
+      const d = await api<ReviewsData>('/api/reviews/start', { method: 'POST', body: JSON.stringify({ keys: picked.map((m) => m.key), mode }) })
+      onStarted(d, `Started on ${picked.length} MR${picked.length > 1 ? 's' : ''}. They are in the inbox under Reviews.`)
+    } catch (err) {
+      setError((err as Error).message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="detail">
+      <div className="detail-bar">
+        <div className="detail-title">
+          <h3>{mode === 'approval' ? 'Check approval candidates' : 'Review all'}</h3>
+        </div>
+        <p className="muted small">
+          {mode === 'approval'
+            ? 'These MRs have a green pipeline, no conflicts and no open threads, and you can approve them. Claude reads each diff and says whether to approve.'
+            : 'MRs that need you. Where you have threads, Claude checks whether they were addressed; the others get a full review with the expert panel, which takes longer and costs more.'}{' '}
+          At most 3 sessions run at once, the rest wait. Read-only: nothing is posted or approved on GitLab, and each MR shows its verdict here when done.
+        </p>
+        <div className="row inbox-actions">
+          <button className="primary" disabled={busy || !picked.length} onClick={start}>
+            {busy ? 'Starting...' : `${mode === 'approval' ? 'Check' : 'Review'} ${picked.length} MR${picked.length === 1 ? '' : 's'}`}
+          </button>
+          <button className="ghost" onClick={() => setOff(picked.length ? new Set(mrs.map((m) => m.key)) : new Set())}>
+            {picked.length ? 'Select none' : 'Select all'}
+          </button>
+          <button className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {error && <div className="error small">{error}</div>}
+      </div>
+      <div className="detail-body">
+        <div className="bulk-list">
+          {mrs.map((m) => (
+            <label key={m.key} className="bulk-row">
+              <input
+                type="checkbox"
+                checked={!off.has(m.key) && !goingOn(m)}
+                disabled={!!goingOn(m)}
+                onChange={() => setOff((o) => (o.has(m.key) ? new Set([...o].filter((k) => k !== m.key)) : new Set([...o, m.key])))}
+              />
+              <span className="bulk-text">
+                <span>{m.title}</span>
+                <span className="meta">
+                  {m.ref.replace(/^peter-park\//, '')} · @{m.author} · {covered(m) ?? plan(m)}
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** A pill you can click inside a row, which is itself a button. */
+function GoingPill({ going }: { going: Going }) {
+  const open = (e: React.SyntheticEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    going.open()
+  }
+  return (
+    <span role="link" tabIndex={0} className="pill going" title="Open it" onClick={open} onKeyDown={(e) => e.key === 'Enter' && open(e)}>
+      {going.label} →
+    </span>
+  )
+}
+
+function Row({ mr: m, going, selected, onSelect }: { mr: ReviewMr; going: Going | null; selected: boolean; onSelect: () => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
@@ -205,6 +464,13 @@ function Row({ mr: m, selected, onSelect }: { mr: ReviewMr; selected: boolean; o
       <div className="title">{m.title}</div>
       <div className="review-badges">
         <span className="meta">@{m.author}</span>
+        {going && <GoingPill going={going} />}
+        {!going && m.valet?.verdict && (
+          <span className={`pill ${m.valet.stale ? '' : VERDICT[m.valet.verdict].tone}`} title={m.valet.reason}>
+            valet: {VERDICT[m.valet.verdict].label}
+            {m.valet.stale ? ' (older commit)' : ''}
+          </span>
+        )}
         {open > 0 && <span className="pill warn">{open} open</span>}
         {m.counts.mineResolved + m.counts.othersResolved > 0 && <span className="pill">{m.counts.mineResolved + m.counts.othersResolved} resolved</span>}
         {m.pipeline === 'failed' && <span className="pill bad">pipeline failed</span>}
@@ -236,12 +502,14 @@ const BLOCKED: Record<string, string> = {
 
 function Detail({
   mr: m,
+  going,
   me,
   onOpenRun,
   onData,
   onNotice,
 }: {
   mr: ReviewMr
+  going: Going | null
   me: string
   onOpenRun: (id: string) => void
   onData: (d: ReviewsData) => void
@@ -282,12 +550,12 @@ function Detail({
     .join('')
   const mergeHow = [m.squash ? 'squashed' : null, m.removeBranch ? `deletes ${m.sourceBranch}` : null].filter(Boolean).join(', ')
 
-  async function start(name: string, body: unknown) {
+  async function start(name: 'review' | 'threads') {
     setBusy(name)
     setError(null)
     try {
-      const { id } = await api<{ id: string }>('/api/runs', { method: 'POST', body: JSON.stringify(body) })
-      onOpenRun(id)
+      const { ids } = await api<{ ids: string[] }>('/api/reviews/start', { method: 'POST', body: JSON.stringify({ keys: [m.key], mode: name }) })
+      onOpenRun(ids[0])
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -297,14 +565,6 @@ function Detail({
 
   const open = m.threads.filter((t) => !t.resolved)
   const resolved = m.threads.filter((t) => t.resolved)
-  const checkThreads = [
-    `Check my review threads on ${m.url} (I am @${me}).`,
-    `Use glab to read the MR, its discussions and the commits pushed after each of my threads.`,
-    `For each thread I started, say whether the latest code addresses it (addressed, partly, not addressed) with the file and line as evidence, and whether the author's reply holds up.`,
-    `End with a recommendation: approve, or which threads still block.`,
-    `Do not post, reply, resolve or approve anything on GitLab: this is read-only.`,
-  ].join('\n')
-
   return (
     <div className="detail">
       <div className="detail-bar">
@@ -375,12 +635,17 @@ function Detail({
           <a className="chip-link" href={m.url} target="_blank" rel="noreferrer">
             Open in GitLab
           </a>
-          <button className="ghost primary" disabled={!!busy} onClick={() => start('review', { kind: 'review', mr: m.url })}>
+          {going && (
+            <button className="ghost primary" onClick={going.open}>
+              {going.label}: open it
+            </button>
+          )}
+          {!going && <button className="ghost primary" disabled={!!busy} onClick={() => start('review')}>
             {busy === 'review' ? 'Starting...' : 'Review with valet'}
-          </button>
-          {m.counts.mineOpen + m.counts.mineResolved > 0 && (
-            <button className="ghost" disabled={!!busy} onClick={() => start('check', { kind: 'task', task: checkThreads })} title="Read-only: checks whether the latest commits address your threads">
-              {busy === 'check' ? 'Starting...' : 'Check my threads'}
+          </button>}
+          {!going && m.counts.mineOpen + m.counts.mineResolved > 0 && (
+            <button className="ghost" disabled={!!busy} onClick={() => start('threads')} title="Read-only: checks whether the latest commits address your threads">
+              {busy === 'threads' ? 'Starting...' : 'Check my threads'}
             </button>
           )}
         </div>
@@ -388,6 +653,24 @@ function Detail({
       </div>
 
       <div className="detail-body">
+        {m.valet && !isLive(m.valet) && (
+          <div className="card">
+            <div className="card-label">
+              {m.valet.auto ? 'Auto review' : `${WHAT[m.valet.what]} by valet`} · {ago(m.valet.startedAt)}
+            </div>
+            {m.valet.verdict ? (
+              <p className="verdict">
+                <span className={`pill ${VERDICT[m.valet.verdict].tone}`}>{VERDICT[m.valet.verdict].label}</span> {m.valet.reason}
+              </p>
+            ) : (
+              <p className="muted small">It ended without a verdict line: open it to read the result.</p>
+            )}
+            {m.valet.stale && <p className="tone-warn small">The author pushed since, so this is about an older commit.</p>}
+            <button className="link" onClick={() => onOpenRun(m.valet!.id)}>
+              Open the session
+            </button>
+          </div>
+        )}
         {!m.threads.length && <p className="muted small">No review threads yet.</p>}
         {open.length > 0 && <h4 className="thread-head">Open threads ({open.length})</h4>}
         {open.map((t, n) => (

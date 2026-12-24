@@ -18,6 +18,8 @@ interface Store {
   auto: Record<string, string>
   /** Set by you; wins over auto. */
   manual: Record<string, string>
+  /** Name of the domain review work lands in; changes when you rename that domain. */
+  reviews?: string
 }
 
 export interface DomainInput {
@@ -32,7 +34,7 @@ export interface DomainInput {
 function load(): Store {
   try {
     const s = JSON.parse(readFileSync(FILE, 'utf8'))
-    return { auto: s.auto ?? {}, manual: s.manual ?? {} }
+    return { auto: s.auto ?? {}, manual: s.manual ?? {}, reviews: s.reviews }
   } catch {
     return { auto: {}, manual: {} }
   }
@@ -43,16 +45,20 @@ function save(s: Store) {
   writeFileSync(FILE, JSON.stringify(s, null, 2))
 }
 
-export function domainOf(key: string): { domain?: string; source?: 'manual' | 'auto' } {
+const reviewsName = (s: Store) => s.reviews ?? 'Reviews'
+
+/** Review work has a fixed domain (no model involved); you can still move a session by hand. */
+export function domainOf(key: string, isReview = false): { domain?: string; source?: 'manual' | 'auto' | 'rule' } {
   const s = load()
   if (s.manual[key]) return { domain: s.manual[key], source: 'manual' }
+  if (isReview) return { domain: reviewsName(s), source: 'rule' }
   if (s.auto[key]) return { domain: s.auto[key], source: 'auto' }
   return {}
 }
 
 export function allDomains(): string[] {
   const s = load()
-  return [...new Set([...Object.values(s.manual), ...Object.values(s.auto)])].sort((a, b) => a.localeCompare(b))
+  return [...new Set([reviewsName(s), ...Object.values(s.manual), ...Object.values(s.auto)])].sort((a, b) => a.localeCompare(b))
 }
 
 export function setDomain(key: string, domain: string) {
@@ -69,6 +75,7 @@ export function renameDomain(from: string, to: string) {
   if (!name) throw new Error('Name the domain.')
   const s = load()
   for (const map of [s.auto, s.manual]) for (const k of Object.keys(map)) if (map[k] === from) map[k] = name
+  if (reviewsName(s) === from) s.reviews = name
   save(s)
 }
 
