@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { checkModelEffort, prepare, REPO_ROOT, WORKSPACE, type RunInput } from './prompts.ts'
 import { untilExit } from './cli.ts'
+import { conversation } from './transcript.ts'
 
 export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped'
 
@@ -216,13 +217,42 @@ async function sessionRows(): Promise<{ id?: string; sessionId?: string; status?
   }
 }
 
+// A session you closed or removed is no longer in the list. It has to be missing for a minute:
+// a reply stops and resumes a session, and a new one takes a moment to show up.
+const GONE_MS = 60_000
+const missing = new Map<string, number>()
+let known: Set<string> | null = null
+
+/** Whether a finished run's session was closed or removed, so there is nothing left to open. */
+export function sessionGone(run: Pick<Run, 'background'>): boolean {
+  const b = run.background
+  return !!b && !!known && !known.has(b.id) && !(b.sessionId && known.has(b.sessionId))
+}
+
+/** How a run ended whose session is gone: done when Claude had given its answer, else stopped. */
+function endOf(run: Run): RunStatus {
+  const sid = run.background?.sessionId ?? run.sessionId
+  const last = sid ? conversation(sid, 1).turns.at(-1) : undefined
+  return last?.role === 'claude' && last.answer !== undefined ? 'done' : 'stopped'
+}
+
 /** Keeps background runs' status in step with the session list (called with each inbox refresh). */
-export function syncBackground(rows: { id?: string; status?: string; state?: string }[]): void {
+export function syncBackground(rows: { id?: string; sessionId?: string; status?: string; state?: string }[]): void {
+  // An empty list means it could not be read, not that every session is gone.
+  if (!rows.length) return
+  known = new Set(rows.flatMap((r) => [r.id, r.sessionId]).filter((x): x is string => !!x))
   for (const run of runs.values()) {
     if (!run.background || (run.status !== 'running' && run.status !== 'done')) continue
-    const row = rows.find((r) => r.id === run.background!.id)
-    if (!row) continue
-    const next: RunStatus = row.status === 'busy' || row.state === 'working' ? 'running' : row.state === 'failed' ? 'failed' : 'done'
+    const { id, sessionId } = run.background
+    const row = rows.find((r) => r.id === id) ?? (sessionId ? rows.find((r) => r.sessionId === sessionId) : undefined)
+    if (row) missing.delete(run.id)
+    else {
+      if (run.status !== 'running') continue
+      if (!missing.has(run.id)) missing.set(run.id, Date.now())
+      if (Date.now() - missing.get(run.id)! < GONE_MS) continue
+      missing.delete(run.id)
+    }
+    const next: RunStatus = !row ? endOf(run) : row.status === 'busy' || row.state === 'working' ? 'running' : row.state === 'failed' ? 'failed' : 'done'
     if (next !== run.status) {
       run.status = next
       run.endedAt = next === 'running' ? undefined : new Date().toISOString()

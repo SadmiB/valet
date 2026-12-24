@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { mrRef, VERDICTS, type RunInput, type Verdict } from './prompts.ts'
 import { getReviews, type ReviewMr, type ReviewsData } from './reviews.ts'
-import { listRuns, startRun, stopRun } from './runs.ts'
+import { listRuns, sessionGone, startRun, stopRun } from './runs.ts'
 import { conversation, findFile } from './transcript.ts'
 
 /** auto: check your threads where you have some, a full review where you don't. */
@@ -23,6 +23,8 @@ export interface MrRun {
   reason?: string
   /** The author pushed after the commit this run was started on. */
   stale: boolean
+  /** Its session was closed: the result stays, but there is nothing to open. */
+  gone: boolean
 }
 
 export interface ReviewsView extends Omit<ReviewsData, 'items'> {
@@ -111,7 +113,7 @@ export function reviewsView(): ReviewsView {
     const v = live(hit.run) ? undefined : verdictsOf(hit.run).get(mr.ref)
     return {
       ...mr,
-      valet: { id: hit.run.id, what: hit.run.input.check ?? 'review', status: hit.run.status, startedAt: hit.run.startedAt, auto: !!hit.run.input.auto, ...v, stale: hit.sha ? hit.sha !== mr.headSha : mr.lastPushAt > hit.run.startedAt },
+      valet: { id: hit.run.id, what: hit.run.input.check ?? 'review', status: hit.run.status, startedAt: hit.run.startedAt, auto: !!hit.run.input.auto, ...v, gone: !live(hit.run) && sessionGone(hit.run), stale: hit.sha ? hit.sha !== mr.headSha : mr.lastPushAt > hit.run.startedAt },
     }
   })
   return { ...data, items, work: { running: runs.filter((r) => r.status === 'running').length, queued: runs.filter((r) => r.status === 'queued').length } }

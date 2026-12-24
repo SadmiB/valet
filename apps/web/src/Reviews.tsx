@@ -70,6 +70,8 @@ interface MrRun {
   verdict?: Verdict
   reason?: string
   stale: boolean
+  /** Its session was closed, so there is nothing to open. */
+  gone: boolean
 }
 
 type Mode = 'review' | 'threads' | 'auto' | 'approval'
@@ -665,12 +667,16 @@ function Detail({
                 <span className={`pill ${VERDICT[m.valet.verdict].tone}`}>{VERDICT[m.valet.verdict].label}</span> {m.valet.reason}
               </p>
             ) : (
-              <p className="muted small">It ended without a verdict line: open it to read the result.</p>
+              <p className="muted small">It ended without a verdict{m.valet.gone ? '' : ': open it to read the result'}.</p>
             )}
             {m.valet.stale && <p className="tone-warn small">The author pushed since, so this is about an older commit.</p>}
-            <button className="link" onClick={() => onOpenRun(m.valet!.id)}>
-              Open the session
-            </button>
+            {m.valet.gone ? (
+              <span className="meta">Its session is closed.</span>
+            ) : (
+              <button className="link" onClick={() => onOpenRun(m.valet!.id)}>
+                Open the session
+              </button>
+            )}
           </div>
         )}
         {!m.threads.length && <p className="muted small">No review threads yet.</p>}

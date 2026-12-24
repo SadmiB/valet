@@ -40,7 +40,7 @@ interface TodoItem {
   mrs: TicketMr[]
   summary?: { goal: string; steps: string[]; watch?: string } | null
   suggestion: Suggestion
-  runs: { id: string; status: string; title: string; startedAt: string }[]
+  runs: { id: string; status: string; title: string; startedAt: string; gone: boolean }[]
 }
 
 interface TicketMr {
@@ -449,12 +449,18 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
           {error && <div className="error small">{error}</div>}
           {i.runs.length > 0 && (
             <div className="todo-runs">
-              {i.runs.map((r) => (
-                <button key={r.id} className="link" onClick={() => onOpenRun(r.id)}>
-                  {r.status === 'running' || r.status === 'queued' ? '● ' : ''}
-                  {r.title} · {r.status} · {ago(r.startedAt)}
-                </button>
-              ))}
+              {i.runs.map((r) =>
+                r.gone ? (
+                  <span key={r.id} className="meta">
+                    {r.title} · {r.status}, session closed · {ago(r.startedAt)}
+                  </span>
+                ) : (
+                  <button key={r.id} className="link" onClick={() => onOpenRun(r.id)}>
+                    {r.status === 'running' || r.status === 'queued' ? '● ' : ''}
+                    {r.title} · {r.status} · {ago(r.startedAt)}
+                  </button>
+                ),
+              )}
             </div>
           )}
         </div>

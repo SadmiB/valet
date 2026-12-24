@@ -2,7 +2,7 @@
 // suggested way to tackle each one (mode, model, effort). The suggestion is fixed rules over the
 // ticket's fields, so it is instant, free and explainable; you can always change it before starting.
 import { call, disconnect, isConnected } from './linearMcp.ts'
-import { listRuns } from './runs.ts'
+import { sessionGone, listRuns } from './runs.ts'
 import { type Summary, summaryOf, writeSummaries } from './ticketSummary.ts'
 import { mrsOf, refreshLinked, refreshMine, type TicketMr } from './ticketMrs.ts'
 
@@ -109,7 +109,7 @@ export interface TodoItem {
   summary?: Summary | null
   suggestion: Suggestion
   /** Valet runs already started for this ticket, newest first. */
-  runs: { id: string; status: string; title: string; startedAt: string }[]
+  runs: { id: string; status: string; title: string; startedAt: string; gone: boolean }[]
 }
 
 export interface TodoData {
@@ -274,7 +274,7 @@ export async function getTodo(): Promise<TodoData> {
     runs: all
       .filter((r) => r.input.ticket?.toUpperCase() === i.identifier || (r.input.kind === 'task' && r.title.includes(i.identifier)))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-      .map((r) => ({ id: r.id, status: r.status, title: r.title, startedAt: r.startedAt })),
+      .map((r) => ({ id: r.id, status: r.status, title: r.title, startedAt: r.startedAt, gone: sessionGone(r) })),
   }))
   return { ...state, items }
 }
