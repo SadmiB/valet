@@ -637,3 +637,17 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 
 /* Labels in a list row: square ones need air between them. */
 .review-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+
+/* What matters in Claude's replies (notes.ts): amber needs you, red is open or risky, green is done, cyan is the answer. */
+.note { --n: var(--accent); margin: 0 0 12px; padding: 2px 0 2px 12px; border-left: 3px solid var(--n); }
+.note.decide, .note-label.decide { --n: var(--warn); }
+.note.open, .note-label.open { --n: var(--bad); }
+.note.done, .note-label.done { --n: var(--ok); }
+.note-label.answer { --n: var(--accent); }
+.note.decide, .note.answer { padding: 8px 12px; background: color-mix(in srgb, var(--n) 8%, transparent); }
+.note > :first-child { margin-top: 0; }
+.note > :last-child { margin-bottom: 0; }
+.note > :is(h1, h2, h3, h4), .note > p:first-child > strong:first-child { color: var(--n); }
+.note.answer > p:first-child > strong:first-child { color: inherit; }
+.note-label { color: var(--n); }
+.md + .md { margin-top: 0.6em; }

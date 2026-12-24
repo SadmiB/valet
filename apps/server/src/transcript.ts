@@ -20,6 +20,8 @@ export interface Turn {
   from: string
   at: string
   text: string
+  /** Where Claude's answer starts in `text`: what it wrote after its last action. */
+  answer?: number
   tools: ToolCall[]
 }
 
@@ -117,8 +119,14 @@ function parse(file: string): { turns: Turn[]; queued: string[] } {
         turns.push(last)
       }
       for (const c of content) {
-        if (c.type === 'text' && c.text?.trim()) last.text = last.text ? `${last.text}\n\n${c.text.trim()}` : c.text.trim()
-        else if (c.type === 'tool_use') last.tools.push({ name: c.name, summary: toolSummary(c.name, c.input ?? {}) })
+        if (c.type === 'text' && c.text?.trim()) {
+          last.text = last.text ? `${last.text}\n\n` : ''
+          last.answer ??= last.text.length
+          last.text += c.text.trim()
+        } else if (c.type === 'tool_use') {
+          last.answer = undefined
+          last.tools.push({ name: c.name, summary: toolSummary(c.name, c.input ?? {}) })
+        }
       }
       last.at = at || last.at
     }

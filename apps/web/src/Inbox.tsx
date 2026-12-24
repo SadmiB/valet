@@ -832,7 +832,7 @@ function SessionHistory({
             {reviewCards(firstShown - 1)}
             {visibleTurns.map((t, n) => (
               <Fragment key={(convo?.earlier ?? 0) + firstShown + n}>
-                <TurnView turn={t} />
+                <TurnView turn={t} asked={firstShown + n === turns.length - 1 && (asks.length > 0 || !!i.ask)} />
                 {workflowCards(firstShown + n)}
                 {reviewCards(firstShown + n)}
               </Fragment>
@@ -947,6 +947,8 @@ interface Turn {
   from: string
   at: string
   text: string
+  /** Where Claude's answer starts in `text`, after its last action. */
+  answer?: number
   tools: { name: string; summary: string }[]
 }
 
@@ -959,7 +961,7 @@ interface Conversation {
 }
 
 /** One turn: your message, or what Claude said with the actions it took folded away. */
-function TurnView({ turn: t, note, failed, onEdit }: { turn: Turn; note?: string; failed?: boolean; onEdit?: () => void }) {
+function TurnView({ turn: t, note, failed, asked, onEdit }: { turn: Turn; asked?: boolean; note?: string; failed?: boolean; onEdit?: () => void }) {
   return (
     <div className={`turn ${t.role} ${note ? 'pending' : ''} ${failed ? 'failed' : ''}`}>
       <div className="turn-label">
@@ -971,7 +973,10 @@ function TurnView({ turn: t, note, failed, onEdit }: { turn: Turn; note?: string
           </button>
         )}
       </div>
-      {t.text && <Markdown text={t.text} />}
+      {t.role === 'you' && t.text && <Markdown text={t.text} />}
+      {/* What it said along the way, then its answer. A question shown in the card below is not coloured twice. */}
+      {t.role === 'claude' && t.text.slice(0, t.answer ?? t.text.length).trim() && <Markdown text={t.text.slice(0, t.answer ?? t.text.length)} notes={{}} />}
+      {t.role === 'claude' && t.answer !== undefined && <Markdown text={t.text.slice(t.answer)} notes={{ lead: true, question: !asked }} />}
       {t.tools.length > 0 && (
         <details className="turn-tools">
           <summary>

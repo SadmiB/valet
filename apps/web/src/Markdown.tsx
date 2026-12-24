@@ -4,6 +4,7 @@
 import { createContext, useContext, useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { colorNotes } from './notes.ts'
 
 /** What references can be resolved to: built from links seen in your sessions and MRs. */
 export interface LinkContext {
@@ -104,9 +105,13 @@ function prettyUrl(href: string): string {
   return href.length > 60 ? `${href.replace(/^https?:\/\//, '').slice(0, 57)}…` : href.replace(/^https?:\/\//, '')
 }
 
-export function Markdown({ text, className = '' }: { text: string; className?: string }) {
+/** `notes` colours the parts that matter in what Claude wrote (see notes.ts). */
+export function Markdown({ text, className = '', notes }: { text: string; className?: string; notes?: { lead?: boolean; question?: boolean } }) {
   const ctx = useContext(LinkCtx)
-  const plugins = useMemo(() => [remarkGfm, linkRefs(ctx)], [ctx])
+  const on = !!notes
+  const lead = !!notes?.lead
+  const question = !!notes?.question
+  const plugins = useMemo(() => [remarkGfm, ...(on ? [colorNotes({ lead, question })] : []), linkRefs(ctx)], [ctx, on, lead, question])
   return (
     <div className={`md ${className}`}>
       <ReactMarkdown
