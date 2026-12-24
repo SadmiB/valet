@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SideList } from './Side.tsx'
 import { api } from './api.ts'
+import { kept, useKeep } from './keep.ts'
 import type { InboxItem } from './Inbox.tsx'
 import { Markdown } from './Markdown.tsx'
 
@@ -155,7 +156,7 @@ export function ReviewsView({
 }) {
   const [bulk, setBulk] = useState<'auto' | 'approval' | null>(null)
   const [settings, setSettings] = useState(false)
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => kept('reviews'))
   const [hidden, setHidden] = useState<Set<ReviewStatus>>(new Set(['draft']))
   const [query, setQuery] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -178,6 +179,7 @@ export function ReviewsView({
   const work = data?.work
   const visible = groups.flatMap((g) => (hidden.has(g.status) ? [] : g.items))
   const selected = data?.items.find((m) => m.key === selectedKey) ?? visible[0] ?? null
+  useKeep('reviews', selected?.key)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

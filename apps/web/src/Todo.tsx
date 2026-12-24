@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { SideList } from './Side.tsx'
 import { api } from './api.ts'
+import { kept, useKeep, useShowSelected } from './keep.ts'
 import { domainColor } from './colors.ts'
 import { Markdown } from './Markdown.tsx'
 
@@ -45,9 +46,10 @@ interface TicketMr {
   ref: string
   title: string
   url: string
-  status: 'draft' | 'open' | 'approved' | 'merged' | 'closed'
+  status?: 'draft' | 'open' | 'approved' | 'merged' | 'closed'
+  mentioned?: boolean
 }
-const MR_TONE: Record<TicketMr['status'], string> = { draft: '', open: 'info', approved: 'ok', merged: 'ok', closed: '' }
+const MR_TONE: Record<NonNullable<TicketMr['status']>, string> = { draft: '', open: 'info', approved: 'ok', merged: 'ok', closed: '' }
 
 export interface TodoData {
   configured: boolean
@@ -117,7 +119,7 @@ export function useTodo(): { data: TodoData | null; set: (d: TodoData) => void }
 const FOLDED = 'valet.todoFolded'
 
 export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoData | null; onData: (d: TodoData) => void; onOpenRun: (id: string) => void; loginError?: string | null }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(() => kept('todo'))
   const [query, setQuery] = useState('')
   const [hideBacklog, setHideBacklog] = useState(() => localStorage.getItem('valet.todoBacklog') !== 'show')
 
@@ -143,6 +145,7 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
   const folded = (name: string) => !q && collapsed.includes(name)
   const visible = groups.flatMap((g) => (folded(g.name) ? [] : g.items))
   const selected = data?.items.find((i) => i.id === selectedId) ?? visible[0] ?? null
+  useKeep('todo', selected?.id)
   const backlogCount = (data?.items ?? []).filter((i) => i.state.type === 'backlog').length
 
   useEffect(() => {
@@ -231,8 +234,9 @@ function MrPill({ mr: m }: { mr: TicketMr }) {
     window.open(m.url, '_blank', 'noopener')
   }
   return (
-    <span role="link" tabIndex={0} className={`pill mr-link ${MR_TONE[m.status]}`} title={`${m.title}\nOpen in GitLab`} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open(e)}>
-      {m.ref} · {m.status}
+    <span role="link" tabIndex={0} className={`pill mr-link ${m.mentioned ? 'mentioned' : m.status ? MR_TONE[m.status] : ''}`} title={`${m.mentioned ? 'Only mentioned: ' : ''}${m.title}\nOpen in GitLab`} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open(e)}>
+      {m.ref}
+      {m.status && ` · ${m.status}`}
     </span>
   )
 }
@@ -241,7 +245,7 @@ function Row({ item: i, selected, onSelect }: { item: TodoItem; selected: boolea
   const d = i.dueDate ? due(i.dueDate) : null
   const running = i.runs.find((r) => r.status === 'running' || r.status === 'queued')
   return (
-    <button className={`inbox-row todo-row ${selected ? 'selected' : ''}`} onClick={onSelect}>
+    <button ref={useShowSelected(selected)} className={`inbox-row todo-row ${selected ? 'selected' : ''}`} onClick={onSelect}>
       <div className="inbox-row-top">
         <span className="todo-id">
           <span className={`prio p${i.priority}`} title={i.priorityLabel}>
@@ -379,11 +383,13 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
             <ul className="todo-mrs">
               {i.mrs.map((m) => (
                 <li key={m.url}>
-                  <span className={`pill ${MR_TONE[m.status]}`}>{m.status}</span>
+                  <span className={`pill ${m.status ? MR_TONE[m.status] : ''}`}>{m.status ?? 'unknown'}</span>
                   <a href={m.url} target="_blank" rel="noreferrer">
                     {m.ref}
                   </a>
-                  <span className="mr-title">{m.title}</span>
+                  <span className="mr-title">
+                    {m.title} {m.mentioned && <span className="muted small">(only mentioned)</span>}
+                  </span>
                 </li>
               ))}
             </ul>

@@ -4,7 +4,7 @@
 import { call, disconnect, isConnected } from './linearMcp.ts'
 import { listRuns } from './runs.ts'
 import { type Summary, summaryOf, writeSummaries } from './ticketSummary.ts'
-import { mrsOf, refreshMine, type TicketMr } from './ticketMrs.ts'
+import { mrsOf, refreshLinked, refreshMine, type TicketMr } from './ticketMrs.ts'
 
 const REFRESH_MS = Number(process.env.VALET_TODO_REFRESH_MS ?? 2 * 60_000)
 
@@ -18,6 +18,7 @@ const FIELDS = {
   identifier: true, title: true, url: true, description: true, status: true, statusType: true, priority: true,
   estimate: true, dueDate: true, createdAt: true, updatedAt: true, team: true, project: true, cycle: true,
   labels: true, parentIssue: true,
+  comments: { select: { body: true } },
   pullRequests: { select: { url: true, title: true, status: true } },
   subIssues: { select: { identifier: true, title: true, statusType: true } },
 }
@@ -192,6 +193,9 @@ function points(v: unknown): number | null {
 /** An issue's link next to a known one: same workspace, other identifier. */
 const sibling = (url: string, identifier: string) => url.replace(/\/issue\/.*$/, `/issue/${identifier}`)
 
+/** Everything written on the ticket, to find MR links in. */
+const ticketWords = (n: any) => [n.description, ...list(n.comments).map((c) => c.body)].filter((t) => typeof t === 'string').join('\n')
+
 function toItem(n: any): TodoItem {
   const url = n.url ?? `https://linear.app/issue/${n.identifier}`
   const base = {
@@ -215,7 +219,7 @@ function toItem(n: any): TodoItem {
     subIssues: list(n.subIssues).map((c) => ({ identifier: c.identifier, title: c.title, done: ['completed', 'canceled', 'duplicate'].includes(c.statusType) })),
     acceptance: acceptance(typeof n.description === 'string' ? n.description : ''),
   }
-  return { ...base, mrs: mrsOf(n.identifier, list(n.pullRequests)), suggestion: suggest(base), runs: [] }
+  return { ...base, mrs: mrsOf(n.identifier, list(n.pullRequests), ticketWords(n)), suggestion: suggest(base), runs: [] }
 }
 
 // In progress first, then todo, triage, backlog; inside, urgent first (0 = no priority goes last), then due date.
@@ -234,6 +238,7 @@ export function refresh(): Promise<void> {
       if (!state.configured) return
       // Without GitLab the tickets still load, with the MRs Linear knows.
       const [nodes, who] = await Promise.all([openIssues(), state.me ? null : call<any>('GetCurrentUser', {}), refreshMine().catch(() => {})])
+      await refreshLinked(nodes.map(ticketWords))
       const me = who?.user?.name ?? state.me
       const items = nodes
         .map(toItem)
@@ -330,7 +335,7 @@ export async function ticketText(identifier: string): Promise<string> {
     '## Description',
     i.description || '(none)',
     i.subIssues.length ? `\n## Sub-issues\n${i.subIssues.map((s) => `- [${s.done ? 'x' : ' '}] ${s.identifier} ${s.title}`).join('\n')}` : null,
-    i.mrs.length ? `\n## Merge requests\n${i.mrs.map((m) => `- ${m.url} (${m.status}) ${m.title}`).join('\n')}` : null,
+    i.mrs.length ? `\n## Merge requests\n${i.mrs.map((m) => `- ${m.url} (${[m.status, m.mentioned ? 'only mentioned' : ''].filter(Boolean).join(', ') || 'status unknown'}) ${m.title}`).join('\n')}` : null,
     d?.relations.length ? `\n## Related\n${d.relations.map((r) => `- ${r.type}: ${r.identifier} ${r.title}`).join('\n')}` : null,
     d?.comments.length ? `\n## Comments\n${d.comments.map((c) => `**${c.author}** (${c.createdAt.slice(0, 10)}):\n${c.body}`).join('\n\n')}` : null,
   ]

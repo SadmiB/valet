@@ -638,3 +638,4 @@ button.project-name { display: flex; align-items: center; }
 .todo-summary ol { margin: 10px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
 .todo-summary .watch { margin: 0 0 8px; }
 .todo-summary .watch b { color: var(--warn); }
+.pill.mentioned { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }

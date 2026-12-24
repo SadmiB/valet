@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { SideList } from './Side.tsx'
 import { api } from './api.ts'
+import { kept, useKeep } from './keep.ts'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
@@ -144,6 +145,8 @@ function groupItems(items: InboxItem[], by: (i: InboxItem) => string | undefined
     .map(({ name, items }) => ({ name, items }))
 }
 
+let usedFocus = 0
+
 export function InboxView({
   data,
   onData,
@@ -178,9 +181,12 @@ export function InboxView({
   const [perm, setPerm] = useState<string>('Notification' in window ? Notification.permission : 'unsupported')
   const [showRest, setShowRest] = useState(false)
   // Selection is by key, so it survives the list re-sorting on every refresh.
-  const [selectedKey, setSelectedKey] = useState<string | null>(focusKey?.key ?? null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => (focusKey && focusKey.at !== usedFocus ? focusKey.key : kept('inbox')))
   useEffect(() => {
-    if (focusKey) setSelectedKey(focusKey.key)
+    // Once per request: coming back to this tab later keeps what you had selected.
+    if (!focusKey || focusKey.at === usedFocus) return
+    usedFocus = focusKey.at
+    setSelectedKey(focusKey.key)
   }, [focusKey])
   const [replyTick, setReplyTick] = useState(0)
 
@@ -210,6 +216,7 @@ export function InboxView({
   // Keyboard order follows what is on screen.
   const visible = groupBy !== 'status' ? projects.flatMap((g) => (collapsed.has(g.name) ? [] : g.items)) : shown
   const selected = data?.items.find((i) => i.key === selectedKey) ?? visible[0] ?? null
+  useKeep('inbox', selected?.key)
 
   const post = (url: string, body: unknown) => api<InboxData>(url, { method: 'POST', body: JSON.stringify(body) }).then(onData)
   const [closeErrors, setCloseErrors] = useState<string[]>([])

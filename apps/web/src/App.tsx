@@ -1,4 +1,5 @@
 import { SideSlot } from './Side.tsx'
+import { kept, useKeep } from './keep.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, needsSetup, type SetupData } from './api.ts'
 import { SetupView } from './Setup.tsx'
@@ -40,13 +41,15 @@ function time(iso: string) {
 const landing = (() => {
   const q = new URLSearchParams(location.search)
   if (q.size) history.replaceState(null, '', location.pathname)
-  return { view: q.get('view') === 'todo' ? 'todo' : 'inbox', error: q.get('error') }
+  const last = kept('tab')
+  return { view: q.get('view') === 'todo' ? 'todo' : last === 'new' ? null : (last ?? 'inbox'), error: q.get('error') }
 })()
 
 export function App() {
   const [runs, setRuns] = useState<RunSummary[]>([])
   // 'inbox' (home), null (new chat), 'todo', 'reviews', 'setup', or a run id.
   const [selected, setSelected] = useState<string | null>(landing.view)
+  useKeep('tab', selected === 'setup' ? undefined : (selected ?? 'new'))
   // The inbox item to show when a background run hands over to its Claude session.
   const [focusKey, setFocusKey] = useState<{ key: string; at: number } | null>(null)
   const openSession = useCallback((sessionId: string) => {
@@ -67,7 +70,7 @@ export function App() {
     () =>
       buildLinkContext(
         // Your Linear tickets come first, so their workspace wins for ticket links.
-        [...(todo.data?.items.map((t) => t.url) ?? []), ...(inbox.data?.items.flatMap((i) => i.links.map((l) => l.href)) ?? []), ...reviewUrls],
+        [...(todo.data?.items.flatMap((t) => [t.url, ...t.mrs.map((m) => m.url)]) ?? []), ...(inbox.data?.items.flatMap((i) => i.links.map((l) => l.href)) ?? []), ...reviewUrls],
         inbox.data?.items.flatMap((i) => [i.intent ?? '', i.detail]) ?? [],
       ),
     [inbox.data, reviewUrls, todo.data],
@@ -80,6 +83,12 @@ export function App() {
     // First launch, or something needed is missing: open Setup before anything else.
     loadSetup().then((d) => needsSetup(d) && setSelected('setup')).catch(() => {})
   }, [loadSetup])
+  useEffect(() => {
+    // The run page you were on may be gone.
+    const id = landing.view
+    if (!id || ['inbox', 'todo', 'reviews'].includes(id)) return
+    api<RunSummary[]>('/api/runs').then((rs) => !rs.some((r) => r.id === id) && setSelected((now) => (now === id ? 'inbox' : now))).catch(() => {})
+  }, [])
   const setupWarn = setup && needsSetup(setup)
 
   // Poll faster while something is queued or running, so run statuses stay current.
