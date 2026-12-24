@@ -3,6 +3,8 @@
 // ticket's fields, so it is instant, free and explainable; you can always change it before starting.
 import { call, disconnect, isConnected } from './linearMcp.ts'
 import { listRuns } from './runs.ts'
+import { type Summary, summaryOf, writeSummaries } from './ticketSummary.ts'
+import { mrsOf, refreshMine, type TicketMr } from './ticketMrs.ts'
 
 const REFRESH_MS = Number(process.env.VALET_TODO_REFRESH_MS ?? 2 * 60_000)
 
@@ -16,6 +18,7 @@ const FIELDS = {
   identifier: true, title: true, url: true, description: true, status: true, statusType: true, priority: true,
   estimate: true, dueDate: true, createdAt: true, updatedAt: true, team: true, project: true, cycle: true,
   labels: true, parentIssue: true,
+  pullRequests: { select: { url: true, title: true, status: true } },
   subIssues: { select: { identifier: true, title: true, statusType: true } },
 }
 const PAGE = 50
@@ -23,8 +26,11 @@ const MAX_PAGES = 6
 // Linear returns at most 10 full issues per call.
 const BATCH = 10
 
+// An MR's status can change without the issue changing, so details are read again after a while.
+const KEEP_MS = 10 * 60_000
+
 /** Full issues by id, kept until the issue changes, so a refresh only reads what is new. */
-const known = new Map<string, { updatedAt: string; raw: any }>()
+const known = new Map<string, { updatedAt: string; at: number; raw: any }>()
 
 async function openIssues(): Promise<any[]> {
   const rows: any[] = []
@@ -39,7 +45,7 @@ async function openIssues(): Promise<any[]> {
     rows.push(...(res.issues ?? []))
     if (!res.page?.hasMore) break
   }
-  const stale = rows.filter((r) => known.get(r.id)?.updatedAt !== r.updatedAt)
+  const stale = rows.filter((r) => known.get(r.id)?.updatedAt !== r.updatedAt || Date.now() - known.get(r.id)!.at > KEEP_MS)
   const batches: any[][] = []
   for (let n = 0; n < stale.length; n += BATCH) batches.push(stale.slice(n, n + BATCH))
   // A few at a time: quick on the first load without hammering Linear.
@@ -49,7 +55,7 @@ async function openIssues(): Promise<any[]> {
         const res = await call<any>('RetrieveEntities', { entities: b.map((r) => ({ type: 'Issue', id: r.identifier })), selectByType: { Issue: FIELDS } })
         for (const e of res.entities ?? []) {
           const row = b.find((r) => r.id === e.id)
-          if (row) known.set(e.id, { updatedAt: row.updatedAt, raw: e })
+          if (row) known.set(e.id, { updatedAt: row.updatedAt, at: Date.now(), raw: e })
         }
       }
     }),
@@ -96,6 +102,10 @@ export interface TodoItem {
   parent: { identifier: string; title: string; url: string } | null
   subIssues: { identifier: string; title: string; done: boolean }[]
   acceptance: { total: number; done: number }
+  /** Merge requests that belong to it, open ones first. */
+  mrs: TicketMr[]
+  /** What it asks for, in a few lines. null while it is being written; missing for short tickets. */
+  summary?: Summary | null
   suggestion: Suggestion
   /** Valet runs already started for this ticket, newest first. */
   runs: { id: string; status: string; title: string; startedAt: string }[]
@@ -205,7 +215,7 @@ function toItem(n: any): TodoItem {
     subIssues: list(n.subIssues).map((c) => ({ identifier: c.identifier, title: c.title, done: ['completed', 'canceled', 'duplicate'].includes(c.statusType) })),
     acceptance: acceptance(typeof n.description === 'string' ? n.description : ''),
   }
-  return { ...base, suggestion: suggest(base), runs: [] }
+  return { ...base, mrs: mrsOf(n.identifier, list(n.pullRequests)), suggestion: suggest(base), runs: [] }
 }
 
 // In progress first, then todo, triage, backlog; inside, urgent first (0 = no priority goes last), then due date.
@@ -222,7 +232,8 @@ export function refresh(): Promise<void> {
     try {
       state.configured = await isConnected()
       if (!state.configured) return
-      const [nodes, who] = await Promise.all([openIssues(), state.me ? null : call<any>('GetCurrentUser', {})])
+      // Without GitLab the tickets still load, with the MRs Linear knows.
+      const [nodes, who] = await Promise.all([openIssues(), state.me ? null : call<any>('GetCurrentUser', {}), refreshMine().catch(() => {})])
       const me = who?.user?.name ?? state.me
       const items = nodes
         .map(toItem)
@@ -251,8 +262,10 @@ export async function getTodo(): Promise<TodoData> {
   else if (state.fetchedAt && Date.now() - Date.parse(state.fetchedAt) > REFRESH_MS) void refresh()
   // Runs change often: attach them on every read.
   const all = listRuns()
+  writeSummaries(state.items)
   const items = state.items.map((i) => ({
     ...i,
+    summary: summaryOf(i),
     runs: all
       .filter((r) => r.input.ticket?.toUpperCase() === i.identifier || (r.input.kind === 'task' && r.title.includes(i.identifier)))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
@@ -317,6 +330,7 @@ export async function ticketText(identifier: string): Promise<string> {
     '## Description',
     i.description || '(none)',
     i.subIssues.length ? `\n## Sub-issues\n${i.subIssues.map((s) => `- [${s.done ? 'x' : ' '}] ${s.identifier} ${s.title}`).join('\n')}` : null,
+    i.mrs.length ? `\n## Merge requests\n${i.mrs.map((m) => `- ${m.url} (${m.status}) ${m.title}`).join('\n')}` : null,
     d?.relations.length ? `\n## Related\n${d.relations.map((r) => `- ${r.type}: ${r.identifier} ${r.title}`).join('\n')}` : null,
     d?.comments.length ? `\n## Comments\n${d.comments.map((c) => `**${c.author}** (${c.createdAt.slice(0, 10)}):\n${c.body}`).join('\n\n')}` : null,
   ]

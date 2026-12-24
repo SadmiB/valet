@@ -35,9 +35,19 @@ interface TodoItem {
   parent: { identifier: string; title: string; url: string } | null
   subIssues: { identifier: string; title: string; done: boolean }[]
   acceptance: { total: number; done: number }
+  mrs: TicketMr[]
+  summary?: { goal: string; steps: string[]; watch?: string } | null
   suggestion: Suggestion
   runs: { id: string; status: string; title: string; startedAt: string }[]
 }
+
+interface TicketMr {
+  ref: string
+  title: string
+  url: string
+  status: 'draft' | 'open' | 'approved' | 'merged' | 'closed'
+}
+const MR_TONE: Record<TicketMr['status'], string> = { draft: '', open: 'info', approved: 'ok', merged: 'ok', closed: '' }
 
 export interface TodoData {
   configured: boolean
@@ -104,23 +114,34 @@ export function useTodo(): { data: TodoData | null; set: (d: TodoData) => void }
   return { data, set: setData }
 }
 
+const FOLDED = 'valet.todoFolded'
+
 export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoData | null; onData: (d: TodoData) => void; onOpenRun: (id: string) => void; loginError?: string | null }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [hideBacklog, setHideBacklog] = useState(() => localStorage.getItem('valet.todoBacklog') !== 'show')
 
+  const [collapsed, setCollapsed] = useState<string[]>(() => JSON.parse(localStorage.getItem(FOLDED) ?? '[]'))
+  const fold = (name: string) => {
+    const next = collapsed.includes(name) ? collapsed.filter((n) => n !== name) : [...collapsed, name]
+    setCollapsed(next)
+    localStorage.setItem(FOLDED, JSON.stringify(next))
+  }
+
   const q = query.trim().toLowerCase()
   const shown = (data?.items ?? []).filter(
     (i) =>
       (!hideBacklog || i.state.type !== 'backlog') &&
-      (!q || `${i.identifier} ${i.title} ${i.project ?? ''} ${i.labels.map((l) => l.name).join(' ')}`.toLowerCase().includes(q)),
+      (!q || `${i.identifier} ${i.title} ${i.project ?? ''} ${i.labels.map((l) => l.name).join(' ')} ${i.mrs.map((m) => m.ref).join(' ')}`.toLowerCase().includes(q)),
   )
   const groups = useMemo(() => {
     const map = new Map<string, TodoItem[]>()
     for (const i of shown) map.set(i.state.name, [...(map.get(i.state.name) ?? []), i])
     return [...map.entries()].map(([name, items]) => ({ name, items, color: stateColor(items[0].state.type) }))
   }, [shown])
-  const visible = groups.flatMap((g) => g.items)
+  // While you filter, every match shows, also in a folded stage.
+  const folded = (name: string) => !q && collapsed.includes(name)
+  const visible = groups.flatMap((g) => (folded(g.name) ? [] : g.items))
   const selected = data?.items.find((i) => i.id === selectedId) ?? visible[0] ?? null
   const backlogCount = (data?.items ?? []).filter((i) => i.state.type === 'backlog').length
 
@@ -171,12 +192,13 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
           {groups.map((g) => (
             <div key={g.name} className="project-group">
               <div className="project-head">
-                <span className="project-name">
-                  <span className="state-dot" style={{ background: g.color }} /> {g.name}
-                </span>
+                <button className="project-name" aria-expanded={!folded(g.name)} onClick={() => fold(g.name)}>
+                  <span className="caret">{folded(g.name) ? '▸' : '▾'}</span>
+                  <span className="state-dot" style={{ background: g.color }} /> <span className="label">{g.name}</span>
+                </button>
                 <span className="meta">{g.items.length}</span>
               </div>
-              {g.items.map((i) => (
+              {!folded(g.name) && g.items.map((i) => (
                 <Row key={i.id} item={i} selected={i.id === selected?.id} onSelect={() => setSelectedId(i.id)} />
               ))}
             </div>
@@ -193,11 +215,25 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
             </button>
           )}
         </SideList>
-        <div className="inbox-detail">
+        <div className="inbox-detail-pane">
           {selected ? <Detail key={selected.id} item={selected} onOpenRun={onOpenRun} /> : <div className="muted inbox-empty">Pick a ticket on the left.</div>}
         </div>
       </div>
     </div>
+  )
+}
+
+/** Opens the MR; a span because the row around it is itself a button. */
+function MrPill({ mr: m }: { mr: TicketMr }) {
+  const open = (e: React.SyntheticEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    window.open(m.url, '_blank', 'noopener')
+  }
+  return (
+    <span role="link" tabIndex={0} className={`pill mr-link ${MR_TONE[m.status]}`} title={`${m.title}\nOpen in GitLab`} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open(e)}>
+      {m.ref} · {m.status}
+    </span>
   )
 }
 
@@ -221,6 +257,10 @@ function Row({ item: i, selected, onSelect }: { item: TodoItem; selected: boolea
       <div className="review-pills">
         {running && <span className="pill warn">working</span>}
         {!running && i.runs.length > 0 && <span className="pill">{i.runs.length} run{i.runs.length > 1 ? 's' : ''}</span>}
+        {i.mrs.slice(0, 3).map((m) => (
+          <MrPill key={m.url} mr={m} />
+        ))}
+        {i.mrs.length > 3 && <span className="pill">+{i.mrs.length - 3} MRs</span>}
         {d && <span className={`pill ${d.tone ?? ''}`}>{d.text}</span>}
         {i.labels.slice(0, 3).map((l) => (
           <span key={l.name} className="pill label">
@@ -312,6 +352,44 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
       </div>
 
       <div className="detail-body reading">
+        {i.summary === null && <p className="muted small">Writing a short summary...</p>}
+        {i.summary && (
+          <div className="card todo-summary">
+            <div className="card-label">In short</div>
+            <p className="goal">{i.summary.goal}</p>
+            {i.summary.steps.length > 0 && (
+              <ol>
+                {i.summary.steps.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ol>
+            )}
+            {i.summary.watch && (
+              <p className="watch">
+                <b>Before you start:</b> {i.summary.watch}
+              </p>
+            )}
+            <p className="muted small">Written by Claude from the description below.</p>
+          </div>
+        )}
+
+        {i.mrs.length > 0 && (
+          <div className="card">
+            <div className="card-label">Merge requests · {i.mrs.length}</div>
+            <ul className="todo-mrs">
+              {i.mrs.map((m) => (
+                <li key={m.url}>
+                  <span className={`pill ${MR_TONE[m.status]}`}>{m.status}</span>
+                  <a href={m.url} target="_blank" rel="noreferrer">
+                    {m.ref}
+                  </a>
+                  <span className="mr-title">{m.title}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* The start panel: suggested settings, why, and one button. */}
         <div className="card start-card">
           <div className="card-label">Tackle it</div>

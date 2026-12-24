@@ -619,3 +619,22 @@ button.project-name { display: flex; align-items: center; }
 .todo-row .inbox-row-top { flex-wrap: nowrap; }
 .inbox-list .review-pills { flex-wrap: wrap; }
 .inbox-list .review-pills > * { max-width: 100%; }
+
+/* My Todo: the ticket's merge requests */
+.pill.info { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.pill.mr-link { cursor: pointer; }
+.pill.mr-link:hover { text-decoration: underline; }
+.todo-mrs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.todo-mrs li { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.todo-mrs li > .pill { flex: none; }
+.todo-mrs a { flex: none; color: var(--accent); font-weight: 600; }
+.todo-mrs .mr-title { min-width: 0; overflow-wrap: anywhere; }
+.project-name .state-dot { flex: none; margin-right: 8px; }
+
+/* My Todo: the short version of a ticket */
+.todo-summary { border-left: 3px solid var(--accent); }
+.todo-summary p { margin: 0; }
+.todo-summary .goal { font-size: 16px; font-weight: 600; }
+.todo-summary ol { margin: 10px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.todo-summary .watch { margin: 0 0 8px; }
+.todo-summary .watch b { color: var(--warn); }

@@ -6,10 +6,9 @@
 // Fixed rules around the model: it only gets the session's own text; a title or status that
 // names a ticket or MR not found in that text is dropped; markdown is stripped; lengths are
 // capped. Without a model result, the raw name gets rule-based cleanup. Your renames always win.
-import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import path from 'node:path'
+import { askClaude } from './llm.ts'
 import { REPO_ROOT } from './settings.ts'
 
 const FILE = path.join(REPO_ROOT, 'data/titles.json')
@@ -116,7 +115,7 @@ export function setTitle(key: string, title: string) {
 
 // --- Writing titles ---------------------------------------------------------
 
-const SCHEMA = JSON.stringify({
+const SCHEMA = {
   type: 'object',
   properties: {
     sessions: {
@@ -125,7 +124,7 @@ const SCHEMA = JSON.stringify({
     },
   },
   required: ['sessions'],
-})
+}
 
 function prompt(items: TitleInput[]): string {
   const sessions = items.map((i, n) => ({
@@ -149,31 +148,7 @@ function prompt(items: TitleInput[]): string {
   ].join('\n')
 }
 
-function runClaude(text: string): Promise<{ sessions: { id: string; title: string; status: string }[] }> {
-  return new Promise((resolve, reject) => {
-    // No tools: a pure writing call. Runs from home so no project settings apply.
-    const child = spawn('claude', ['-p', text, '--model', MODEL, '--tools', '', '--output-format', 'json', '--json-schema', SCHEMA], {
-      cwd: homedir(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (d) => (out += d))
-    child.stderr.on('data', (d) => (err += d))
-    const timer = setTimeout(() => child.kill('SIGTERM'), 120_000)
-    child.on('error', (e) => (clearTimeout(timer), reject(e)))
-    child.on('exit', (code) => {
-      clearTimeout(timer)
-      try {
-        const res = JSON.parse(out)
-        if (res.is_error) throw new Error(String(res.result ?? 'error'))
-        resolve(typeof res.structured_output === 'object' && res.structured_output ? res.structured_output : JSON.parse(res.result))
-      } catch (e) {
-        reject(new Error(`Writing titles failed (exit ${code}): ${oneLine(err || (e as Error).message).slice(0, 200)}`))
-      }
-    })
-  })
-}
+const runClaude = (text: string) => askClaude<{ sessions: { id: string; title: string; status: string }[] }>(text, MODEL, SCHEMA, 'Writing titles')
 
 let inflight: Promise<void> | null = null
 let lastFail = 0
