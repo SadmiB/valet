@@ -139,7 +139,7 @@ function prompt(items: TitleInput[]): string {
     'You write the inbox text for Claude Code sessions, so a busy engineer sees at a glance what each session is about and what it needs. For each session, from its first request, its latest update and its current name, write:',
     '',
     '- title: the topic or goal of the session, not its latest event (events go in status), so it stays stable as the session goes on. If the work clearly moved on to a different topic, name the current topic. 3 to 7 words, sentence case, plain words. Start with the ticket or MR it is about when there is one, written as in the input (IN-3414, platform-infra !2388), followed by a colon. No URLs, no backticks, no workflow names (ship-ticket, review-mr), no trailing punctuation.',
-    '- status: one sentence, at most 110 characters: where it stands and, if it needs something from the engineer, exactly what. Plain words, no markdown, no backticks, no em dashes.',
+    '- status: one sentence, at most 110 characters: where it stands and, if it needs something from the engineer, exactly what. Plain words, no markdown, no backticks, no em dashes. Never say something was posted, approved, merged or pushed unless the text says so: a finished review is "done", not "posted".',
     '- Only use ticket ids and MR numbers that appear in that session\'s input. Never invent one.',
     '- If the session has no real task (e.g. a greeting), title it "No task given".',
     '',

@@ -133,7 +133,7 @@ export function App() {
         ) : selected === 'reviews' ? (
           <ReviewsView data={reviews.data} sessions={inbox.data?.items ?? []} onData={reviews.set} onOpenRun={setSelected} onOpenSession={openSession} />
         ) : selected === 'inbox' ? (
-          <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} onOpenSession={openSession} />} extraUrls={reviewUrls} focusKey={focusKey} />
+          <InboxView data={inbox.data} onData={inbox.set} onOpenRun={setSelected} renderRun={(id) => <RunView key={id} id={id} onChange={refresh} onOpenSession={openSession} />} extraUrls={reviewUrls} focusKey={focusKey} reviews={reviews.data} onReviews={reviews.set} />
         ) : selected ? (
           <RunView key={selected} id={selected} onChange={refresh} onOpenSession={openSession} />
         ) : (

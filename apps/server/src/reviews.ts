@@ -319,9 +319,11 @@ async function reload(mr: ReviewMr): Promise<void> {
   state.needsYou = state.items.filter((i) => i.needsYou).length
 }
 
-export async function approve(key: string): Promise<void> {
+// `seen` is the commit on your screen: the list here may have been refreshed since.
+export async function approve(key: string, seen?: string): Promise<void> {
   const mr = find(key)
-  await rest('POST', mr, 'approve', mr.headSha ? { sha: mr.headSha } : {})
+  const sha = seen || mr.headSha
+  await rest('POST', mr, 'approve', sha ? { sha } : {})
   await reload(mr)
 }
 
@@ -332,10 +334,11 @@ export async function unapprove(key: string): Promise<void> {
 }
 
 /** Merges now, or sets auto-merge when the pipeline is still running. Returns which one happened. */
-export async function merge(key: string): Promise<'merged' | 'auto'> {
+export async function merge(key: string, seen?: string): Promise<'merged' | 'auto'> {
   const mr = find(key)
   const auto = !!mr.pipeline && RUNNING.has(mr.pipeline)
-  await rest('PUT', mr, 'merge', { ...(mr.headSha ? { sha: mr.headSha } : {}), ...(auto ? { auto_merge: 'true' } : {}) })
+  const sha = seen || mr.headSha
+  await rest('PUT', mr, 'merge', { ...(sha ? { sha } : {}), ...(auto ? { auto_merge: 'true' } : {}) })
   await reload(mr)
   return auto ? 'auto' : 'merged'
 }

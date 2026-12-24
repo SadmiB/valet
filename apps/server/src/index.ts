@@ -7,11 +7,12 @@ import path from 'node:path'
 import { REPO_ROOT, type RunInput } from './prompts.ts'
 import { DEFAULT_HOST_URL, TICKET_HINT } from './settings.ts'
 import { hostAuth, hostLogin, installTool, packageManager, toolStatus, trackerAccess } from './tools.ts'
+import { postFindings, reviewsOf } from './findings.ts'
 import { autoStatus, setAuto } from './autoReview.ts'
 import { cancelQueued, reviewsView, startReviews, type ReviewMode } from './reviewRuns.ts'
 import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
 import { listRepos } from './repos.ts'
-import { dismiss, forReal, history, listInbox, remove, renameItem, reply, restore, stop } from './inbox.ts'
+import { finish, forReal, history, listInbox, remove, renameItem, reply, restore, stop } from './inbox.ts'
 import { approve, merge, refresh, unapprove } from './reviews.ts'
 import { renameDomain, resetAuto, setDomain } from './domains.ts'
 import { disconnectLinear, getTodo, refresh as refreshTodo, ticketDetail, ticketText, type Mode } from './linear.ts'
@@ -69,8 +70,12 @@ app.get('/api/inbox', async (c) => c.json(await listInbox()))
 app.post('/api/inbox/dismiss', async (c) => {
   const { entries } = (await c.req.json().catch(() => ({}))) as { entries?: { key: string; sig: string }[] }
   if (!Array.isArray(entries)) return c.json({ error: 'entries is required' }, 400)
-  dismiss(entries)
-  return c.json(await listInbox())
+  try {
+    const errors = await finish(entries)
+    return c.json({ ...(await listInbox()), closeErrors: errors })
+  } catch (err) {
+    return fail(c, err)
+  }
 })
 
 app.get('/api/inbox/history', async (c) => {
@@ -78,6 +83,27 @@ app.get('/api/inbox/history', async (c) => {
     return c.json(await history(c.req.query('key') ?? ''))
   } catch (err) {
     return fail(c, err, 404)
+  }
+})
+
+// What a review session found, and posting the findings you picked on the MR.
+app.get('/api/inbox/findings', async (c) => {
+  try {
+    return c.json({ reviews: await reviewsOf(c.req.query('key') ?? '') })
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/findings/post', async (c) => {
+  try {
+    const { key, items } = (await c.req.json()) as { key?: string; items?: { id: string; comment: string }[] }
+    if (!key || !Array.isArray(items) || !items.length) return c.json({ error: 'Pick at least one finding.' }, 400)
+    if (items.some((i) => typeof i?.id !== 'string' || typeof i?.comment !== 'string')) return c.json({ error: 'Each finding needs its id and comment.' }, 400)
+    const res = await postFindings(key, items)
+    return c.json({ ...res, reviews: await reviewsOf(key) })
+  } catch (err) {
+    return fail(c, err)
   }
 })
 
@@ -228,10 +254,11 @@ app.post('/api/todo/start', async (c) => {
 // Approve, revoke or merge on GitLab. The UI confirms first; each is pinned to the commit you saw.
 app.post('/api/reviews/:action{approve|unapprove|merge}', async (c) => {
   try {
-    const { key } = (await c.req.json()) as { key?: string }
+    const { key, sha } = (await c.req.json()) as { key?: string; sha?: string }
     if (!key) return c.json({ error: 'key is required' }, 400)
+    if (sha !== undefined && !/^[0-9a-f]{40}$/.test(sha)) return c.json({ error: 'sha is not a commit id' }, 400)
     const action = c.req.param('action')
-    const done = action === 'approve' ? await approve(key) : action === 'unapprove' ? await unapprove(key) : await merge(key)
+    const done = action === 'approve' ? await approve(key, sha) : action === 'unapprove' ? await unapprove(key) : await merge(key, sha)
     return c.json({ ...reviewsPage(), done: done ?? action })
   } catch (err) {
     return fail(c, err)

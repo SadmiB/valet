@@ -3,6 +3,8 @@ import { api } from './api.ts'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
+import { ApproveBar, type ReviewedMr, type ReviewsData } from './Reviews.tsx'
+import { Findings, PostPill } from './Findings.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
 
@@ -29,6 +31,10 @@ export interface InboxItem {
   domain?: string
   domainSource?: 'manual' | 'auto' | 'rule'
   fromRun?: string
+  review?: { posted: number; total: number }
+  mrs?: ReviewedMr[]
+  loaded?: boolean
+  tasks?: number
 }
 
 export interface InboxData {
@@ -142,6 +148,8 @@ export function InboxView({
   renderRun,
   extraUrls = [],
   focusKey,
+  reviews,
+  onReviews,
 }: {
   data: InboxData | null
   onData: (d: InboxData) => void
@@ -152,6 +160,8 @@ export function InboxView({
   extraUrls?: string[]
   /** Select this item (e.g. a session a run just started); "at" makes the same key selectable again. */
   focusKey?: { key: string; at: number } | null
+  reviews: ReviewsData | null
+  onReviews: (d: ReviewsData) => void
 }) {
   // Links in the detail pane resolve against every URL seen across sessions and reviews.
   const linkCtx = useMemo(
@@ -199,14 +209,21 @@ export function InboxView({
   const selected = data?.items.find((i) => i.key === selectedKey) ?? visible[0] ?? null
 
   const post = (url: string, body: unknown) => api<InboxData>(url, { method: 'POST', body: JSON.stringify(body) }).then(onData)
+  const [closeErrors, setCloseErrors] = useState<string[]>([])
+  // Clears the items and closes their Claude sessions; the conversations are kept.
   const dismiss = (items: InboxItem[]) => {
+    const tasks = items.filter((i) => i.tasks)
+    if (tasks.length && !confirm(`${tasks.length === 1 ? `"${tasks[0].title}" still runs` : `${tasks.length} of these sessions still run`} background tasks (e.g. a server or a monitor). Claude stops following them, but a command it started can keep running on this computer. Close anyway?`)) return
+    setCloseErrors([])
     // Move to the next item that needs you, so clearing the list is one key per item.
     if (selected && items.some((i) => i.key === selected.key)) {
       const at = visible.findIndex((i) => i.key === selected.key)
       const next = visible.slice(at + 1).find((i) => !items.includes(i)) ?? visible.slice(0, at).reverse().find((i) => !items.includes(i))
       setSelectedKey(next?.key ?? null)
     }
-    return post('/api/inbox/dismiss', { entries: items.map((i) => ({ key: i.key, sig: i.sig })) })
+    return api<InboxData & { closeErrors?: string[] }>('/api/inbox/dismiss', { method: 'POST', body: JSON.stringify({ entries: items.map((i) => ({ key: i.key, sig: i.sig })) }) })
+      .then((d) => (onData(d), setCloseErrors(d.closeErrors ?? [])))
+      .catch((err) => setCloseErrors([(err as Error).message]))
   }
 
   // j/k move, r replies, e is done with it, o opens a valet run full page. Ignored while typing.
@@ -268,12 +285,15 @@ export function InboxView({
           )}
           {perm === 'denied' && <span className="muted small">Notifications are blocked for this site in your browser.</span>}
           {need.length > 1 && (
-            <button className="ghost" onClick={() => confirm(`Mark all ${need.length} as dealt with? They come back when they have something new.`) && dismiss(need)}>
+            <button className="ghost" onClick={() => confirm(`Mark all ${need.length} as dealt with? Their Claude sessions are closed; the conversations are kept, and you can put them back.`) && dismiss(need)}>
               Clear all
             </button>
           )}
         </div>
       </header>
+      {closeErrors.map((e) => (
+        <div key={e} className="error small">{e}</div>
+      ))}
 
       <LinkCtx.Provider value={linkCtx}>
       <div className="inbox-split">
@@ -353,6 +373,8 @@ export function InboxView({
               onRestore={() => post('/api/inbox/restore', { key: selected.key })}
               domains={data.domains ?? []}
               reviewing={reviewing}
+              reviews={reviews}
+              onReviews={onReviews}
               onMove={(domain) => post('/api/inbox/domain', { key: selected.key, domain })}
               onRename={(title) => post('/api/inbox/title', { key: selected.key, title })}
             />
@@ -374,7 +396,10 @@ function Row({ item: i, selected, tag, tagColor, onSelect }: { item: InboxItem; 
   return (
     <button ref={ref} className={`inbox-row ${i.state} ${selected ? 'selected' : ''} ${i.needsYou ? 'unread' : ''}`} onClick={onSelect}>
       <div className="inbox-row-top">
-        <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
+        <span className="inbox-row-state">
+          <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
+          <PostPill status={i.review} />
+        </span>
         <span className="meta">
           {tag ? (
             <>
@@ -405,6 +430,8 @@ function Detail({
   onMove,
   onRename,
   reviewing,
+  reviews,
+  onReviews,
 }: {
   item: InboxItem
   replyTick: number
@@ -418,6 +445,8 @@ function Detail({
   onRename: (title: string) => void
   /** MR URL -> run id of a review of it that is still going. */
   reviewing: Record<string, string>
+  reviews: ReviewsData | null
+  onReviews: (d: ReviewsData) => void
 }) {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -470,6 +499,7 @@ function Detail({
         <>
           <div className="detail-title">
             <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
+            <PostPill status={i.review} />
             <h3 title={i.rawTitle && i.rawTitle !== i.title ? `Claude calls it: ${i.rawTitle}` : undefined}>{i.title}</h3>
             <button
               className="rename"
@@ -557,7 +587,7 @@ function Detail({
         )}
         <span className="grow" />
         {i.needsYou ? (
-          <button className="ghost" onClick={onDismiss}>
+          <button className="ghost" title={i.source === 'interactive' ? 'Clears it here. It is open in a terminal, so close it there.' : 'Clears it and closes the Claude session. The conversation is kept.'} onClick={onDismiss}>
             Done with it
           </button>
         ) : (
@@ -569,6 +599,7 @@ function Detail({
           )
         )}
       </div>
+      {i.mrs && <ApproveBar mrs={i.mrs} unposted={i.review ? i.review.total - i.review.posted : 0} data={reviews} onData={onReviews} />}
       {error && <div className="error small">{error}</div>}
     </div>
   )
@@ -698,6 +729,8 @@ function SessionHistory({
             ))}
           </div>
         )}
+        {/* A finished review: its findings, ready to post on the MR. */}
+        {i.state !== 'working' && i.state !== 'queued' && <Findings key={i.key} itemKey={i.key} sig={i.sig} />}
         {latest && (
           <div className="card latest">
             <div className="card-label">Latest update · {ago(latest.at)}</div>

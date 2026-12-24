@@ -525,7 +525,7 @@ function Detail({
     setBusy(action)
     setError(null)
     try {
-      const res = await api<ReviewsData & { done: string }>(`/api/reviews/${action}`, { method: 'POST', body: JSON.stringify({ key: m.key }) })
+      const res = await api<ReviewsData & { done: string }>(`/api/reviews/${action}`, { method: 'POST', body: JSON.stringify({ key: m.key, sha: m.headSha || undefined }) })
       onNotice(notice(res.done))
       onData(res)
     } catch (err) {
@@ -713,6 +713,88 @@ function ThreadCard({ t, me }: { t: Thread; me: string }) {
           <Markdown text={t.lastBody} />
         </div>
       )}
+    </div>
+  )
+}
+
+/** One MR a review session looked at, as the inbox knows it. */
+export interface ReviewedMr {
+  ref: string
+  sha?: string
+  verdict?: Verdict
+}
+
+/** In the inbox: approve the MRs a finished review session looked at, without going to Reviews. */
+export function ApproveBar({ mrs, unposted, data, onData }: { mrs: ReviewedMr[]; unposted: number; data: ReviewsData | null; onData: (d: ReviewsData) => void }) {
+  if (!mrs.length || !data?.fetchedAt) return null
+  return (
+    <div className="approve-bar">
+      {mrs.map((r) => (
+        <ApproveRow key={r.ref} seen={r} mr={data.items.find((m) => m.ref === r.ref)} me={data.me ?? ''} unposted={unposted} onData={onData} />
+      ))}
+    </div>
+  )
+}
+
+function ApproveRow({ seen, mr: m, me, unposted, onData }: { seen: ReviewedMr; mr?: ReviewMr; me: string; unposted: number; onData: (d: ReviewsData) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const name = seen.ref.split('/').pop()
+  const url = m?.url ?? `https://gitlab.com/${seen.ref.replace('!', '/-/merge_requests/')}`
+  const pushed = !!m && !!seen.sha && seen.sha !== m.headSha
+
+  async function act(action: 'approve' | 'unapprove', question: string) {
+    if (!m || !confirm(question)) return
+    setBusy(true)
+    setError(null)
+    try {
+      onData(await api<ReviewsData>(`/api/reviews/${action}`, { method: 'POST', body: JSON.stringify({ key: m.key, sha: m.headSha || undefined }) }))
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const warnings = m
+    ? [
+        seen.verdict === 'request-changes' && 'The review said request changes.',
+        pushed && `The author pushed since this review: it looked at ${seen.sha!.slice(0, 8)}.`,
+        m.counts.mineOpen > 0 && `You still have ${m.counts.mineOpen} open thread${m.counts.mineOpen > 1 ? 's' : ''} on it.`,
+        unposted > 0 && `${unposted} finding${unposted > 1 ? 's are' : ' is'} not posted on GitLab.`,
+        m.pipeline && m.pipeline !== 'success' && `Its pipeline is ${m.pipeline.replace(/_/g, ' ')}.`,
+      ].filter(Boolean)
+    : []
+
+  return (
+    <div className="approve-row">
+      <a href={url} target="_blank" rel="noreferrer">
+        {name}
+      </a>
+      {seen.verdict && <span className={`pill ${VERDICT[seen.verdict].tone}`}>Verdict: {VERDICT[seen.verdict].label}</span>}
+      {pushed && <span className="pill warn">New commits since</span>}
+      <span className="grow" />
+      {!m ? (
+        <span className="muted small">Not in your open reviews: merged, closed or no longer assigned to you.</span>
+      ) : m.approvedByMe ? (
+        <>
+          <span className="pill ok">✓ Approved by you</span>
+          <button className="ghost" disabled={busy} onClick={() => act('unapprove', `Revoke your approval of ${m.ref} on GitLab?`)}>
+            {busy ? 'Revoking...' : 'Revoke'}
+          </button>
+        </>
+      ) : m.can.approve ? (
+        <button
+          className="approve"
+          disabled={busy}
+          onClick={() => act('approve', [`Approve ${m.ref} on GitLab as @${me}?`, `"${m.title}"\nCommit ${m.headSha.slice(0, 8)}`, warnings.join('\n')].filter(Boolean).join('\n\n'))}
+        >
+          {busy ? 'Approving...' : 'Approve'}
+        </button>
+      ) : (
+        <span className="muted small">GitLab does not let you approve this one.</span>
+      )}
+      {error && <div className="error small">{error}</div>}
     </div>
   )
 }

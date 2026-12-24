@@ -12,7 +12,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { isReviewRun } from './reviewRuns.ts'
+import { type PostStatus, postStatus } from './findings.ts'
+import { isReviewRun, reviewedMrs, type ReviewedMr } from './reviewRuns.ts'
 import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from './runs.ts'
 import { REPO_ROOT } from './settings.ts'
 import { allDomains, domainOf, lastError, sorting, sortPending } from './domains.ts'
@@ -58,8 +59,18 @@ export interface InboxItem {
   titleSource?: 'manual' | 'auto' | 'raw'
   /** One plain line for the list: the written status, else the session's own, without markdown. */
   summary?: string
+  /** For a finished review: how many of its findings are posted on GitLab. */
+  review?: PostStatus
+  /** For a review session: the MRs it looked at, so you can approve them from here. */
+  mrs?: ReviewedMr[]
   /** The valet run that started this background session, if any. */
   fromRun?: string
+  /** Its Claude process is still loaded: "Done with it" closes it. */
+  loaded?: boolean
+  /** Background tasks (a server, a monitor). Commands can outlive the session when it is closed. */
+  tasks?: number
+  /** Stopped before it finished. */
+  stopped?: boolean
   /** What valet can do to this session from the card. */
   can: { reply: boolean; stop: boolean; forReal: boolean }
   /** Why reply is off, when it is. */
@@ -197,6 +208,9 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
     updatedAt: iso(job.lastTerminalAt ?? job.updatedAt ?? row.startedAt),
     sig: `${state}|${detail}`,
     needsYou: false,
+    loaded: !!row.id && !!row.pid,
+    tasks: (row.pid && tasks) || undefined,
+    stopped: (row.state ?? job.state) === 'stopped' || undefined,
     open: row.id ? `claude attach ${row.id}` : `claude --resume ${row.sessionId}`,
     ...backgroundCan(row, job, state),
   }
@@ -358,6 +372,46 @@ async function stopAndWait(id: string, cwd: string, pid?: number): Promise<void>
   if (alive()) throw new Error('The session did not stop within 30 s. Try again in a moment.')
 }
 
+/**
+ * "Done with it": clears the items and closes their Claude sessions, like `claude stop`. The
+ * conversation is kept, so you can still put one back or reply to it. A session that has started
+ * working again since you looked, or said something new, is left alone. Terminal sessions are
+ * yours to close. Returns what could not be closed.
+ */
+export async function finish(entries: { key: string; sig: string }[]): Promise<string[]> {
+  const asked = entries.filter((e) => typeof e?.key === 'string' && typeof e?.sig === 'string')
+  dismiss(asked)
+  invalidate()
+  const [{ items }, rows] = await Promise.all([listInbox(), agentRows()])
+  const errors: string[] = []
+  const closed = new Set<string>()
+  const close = asked.flatMap((e) => {
+    const item = items.find((i) => i.key === e.key)
+    const row = rows.find((r) => `claude:${r.sessionId}` === e.key)
+    if (item?.source !== 'background' || item.sig !== e.sig || LIVE.has(item.state) || !row?.id || !row.pid) return []
+    // Busy with a finished turn means only its background tasks still run; any other busy is new work.
+    if (row.status === 'busy' && !item.tasks) return []
+    return [{ item, row }]
+  })
+  // A few at a time: "Clear all" can cover dozens.
+  const next = async (): Promise<void> => {
+    const c = close.shift()
+    if (!c) return
+    try {
+      await stopAndWait(c.row.id!, homedir(), c.row.pid)
+      closed.add(c.item.key)
+    } catch (err) {
+      errors.push(`"${c.item.title}" is cleared, but Claude did not close it: ${(err as Error).message}`)
+    }
+    return next()
+  }
+  await Promise.all([next(), next(), next(), next()])
+  invalidate()
+  // Closing can change a session's text (it no longer counts its background tasks): that is not news.
+  if (closed.size) dismiss((await listInbox()).items.filter((i) => closed.has(i.key) && !LIVE.has(i.state)))
+  return errors
+}
+
 /** `claude rm`: takes a finished background session off the list (its conversation is kept). */
 export async function remove(key: string): Promise<void> {
   const { item, row } = await findItem(key)
@@ -493,15 +547,21 @@ export async function listInbox(): Promise<InboxList> {
   const items = cache.items
     .map((i) => {
       const from = getRun(i.runId ?? i.fromRun ?? '')
-      const d = domainOf(i.key, !!from && isReviewRun(from.input))
+      const isReview = !!from && isReviewRun(from.input)
+      const d = domainOf(i.key, isReview)
       const t = textOf({ key: i.key, sig: i.sig, title: i.title, working: LIVE.has(i.state) })
+      const review = isReview && !LIVE.has(i.state) ? postStatus(i.key, i.sig) : undefined
+      // The written line comes from a model: when it claims a post that GitLab does not have, use the session's own words.
+      const wrong = review?.posted === 0 && /\bposted\b/i.test(t.status ?? '') && !/\b(not|nothing|none|never|no)\b[^.]*\bposted\b/i.test(t.status ?? '')
       return {
         ...i,
         title: t.title,
         rawTitle: i.title,
         titleSource: t.titleSource,
-        summary: t.status ?? plain(i.detail),
-        needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig,
+        summary: (wrong ? undefined : t.status) ?? plain(i.detail),
+        needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig && !(i.stopped && dismissed[i.key]),
+        review,
+        mrs: isReview && !LIVE.has(i.state) ? reviewedMrs(from) : undefined,
         domain: d.domain,
         domainSource: d.source,
       }

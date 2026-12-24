@@ -569,3 +569,26 @@ button.project-name { display: flex; align-items: center; }
 .auto-limit { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 14px; }
 .auto-limit select { width: auto; padding: 6px 8px; }
 .review-tools input.review-search { flex: 0 1 220px; min-width: 180px; }
+
+/* Findings of a finished review */
+.findings-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.findings-head .card-label { margin: 0; }
+.findings-head a { color: var(--accent); text-transform: none; letter-spacing: 0; }
+.finding { display: flex; flex-direction: column; gap: 6px; padding: 14px 0; border-top: 1px solid var(--line); }
+.finding-top { display: flex; align-items: flex-start; gap: 10px; }
+.finding-top input { flex: none; width: 16px; height: 16px; margin: 4px 0 0; }
+.finding-top .pill { flex: none; margin-top: 2px; }
+.finding .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.finding textarea { width: 100%; font-size: 14px; line-height: 1.5; resize: vertical; }
+.finding.posted .md, .finding.posted .finding-top { opacity: 0.6; }
+.finding-actions a { color: var(--ok); }
+.findings-notes { padding-top: 12px; border-top: 1px solid var(--line); }
+.findings-notes summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.inbox-row-state { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Approve from a review session in the inbox */
+.approve-bar { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.approve-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 34px; }
+.approve-row a { color: var(--accent); font-weight: 600; }
+.approve-row .grow { flex: 1; }
+.approve-row .error { flex-basis: 100%; }

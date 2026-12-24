@@ -84,6 +84,17 @@ function verdictsOf(r: RunRow): ReturnType<typeof parseVerdicts> {
 /** The MRs a run is about. Runs started elsewhere only have the MR they were given. */
 const mrsOf = (r: RunRow): { ref: string; sha?: string }[] => r.input.mrs ?? (r.input.mr ? [{ ref: mrRef(r.input.mr) }] : [])
 
+/** For the inbox: the MRs a review session looked at, at which commit, and what it said. */
+export interface ReviewedMr {
+  ref: string
+  sha?: string
+  verdict?: Verdict
+}
+export function reviewedMrs(r: RunRow): ReviewedMr[] {
+  const said = live(r) ? undefined : verdictsOf(r)
+  return mrsOf(r).map((m) => ({ ...m, verdict: said?.get(m.ref)?.verdict }))
+}
+
 /** The review list with valet's latest work on each MR. */
 export function reviewsView(): ReviewsView {
   const data = getReviews()
@@ -115,6 +126,8 @@ const READ_ONLY = [
 
 const ending = (refs: string[]) =>
   [
+    'For each thing the author should change or answer, write one line in exactly this form, with the path and line in the new version of the file (use - when it is about no file). Write the text as a comment to the author, ready to post; put nothing there that is only for me:',
+    'COMMENT <group/repo!number> <path>:<line> <blocker|major|minor|nit>: <the comment, on one line>',
     `End your reply with one line per MR in exactly this form, using ${VERDICTS.join(', ')}:`,
     ...refs.map((r) => `VERDICT ${r} <verdict>: <the one reason that matters most>`),
   ].join('\n')
