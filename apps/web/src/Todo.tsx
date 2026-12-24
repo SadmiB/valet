@@ -1,6 +1,7 @@
 // My Todo: your open Linear issues, grouped by state, with a one-click start.
 // Valet suggests how to tackle each ticket (mode, model, effort) and says why; change any of it first.
 import { useEffect, useMemo, useState } from 'react'
+import { SideList } from './Side.tsx'
 import { api } from './api.ts'
 import { domainColor } from './colors.ts'
 import { Markdown } from './Markdown.tsx'
@@ -148,7 +149,6 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
           </p>
         </div>
         <div className="row">
-          <input className="review-search" placeholder="Filter: id, title, project, label" value={query} onChange={(e) => setQuery(e.target.value)} />
           <button className="ghost" disabled={data?.refreshing} onClick={() => api<TodoData>('/api/todo/refresh', { method: 'POST' }).then(onData)}>
             {data?.refreshing ? 'Refreshing...' : 'Refresh'}
           </button>
@@ -164,7 +164,8 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
       {data?.error && <div className="error small">{data.error}</div>}
 
       <div className="inbox-split">
-        <div className="inbox-list">
+        <SideList>
+          <input className="review-search" placeholder="Filter: id, title, project, label" value={query} onChange={(e) => setQuery(e.target.value)} />
           {!data && <p className="muted small">Loading your Linear issues...</p>}
           {data && !shown.length && <p className="muted small">{q ? 'Nothing matches the filter.' : 'Nothing assigned to you. Enjoy it.'}</p>}
           {groups.map((g) => (
@@ -191,7 +192,7 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
               {hideBacklog ? `Show backlog (${backlogCount})` : 'Hide backlog'}
             </button>
           )}
-        </div>
+        </SideList>
         <div className="inbox-detail">
           {selected ? <Detail key={selected.id} item={selected} onOpenRun={onOpenRun} /> : <div className="muted inbox-empty">Pick a ticket on the left.</div>}
         </div>

@@ -1,8 +1,9 @@
 // What a finished review found: one card per finding, with its comment ready to edit and to post
-// on the MR's line. Nothing is posted before you confirm.
-import { useEffect, useState } from 'react'
+// on the MR's line. Clicking Post sends it right away, so the button says how many go out.
+import { type ReactNode, useEffect, useState } from 'react'
 import { api } from './api.ts'
 import { Markdown } from './Markdown.tsx'
+import { ApproveRow, type ReviewedMr, type ReviewsData } from './Reviews.tsx'
 
 interface Finding {
   id: string
@@ -46,7 +47,14 @@ export function PostPill({ status: s }: { status?: { posted: number; total: numb
   )
 }
 
-export function Findings({ itemKey, sig }: { itemKey: string; sig: string }) {
+/** What the Approve buttons need: the MRs of this session and your review list. */
+interface Approving {
+  mrs: ReviewedMr[]
+  data: ReviewsData | null
+  onData: (d: ReviewsData) => void
+}
+
+export function Findings({ itemKey, sig, approving }: { itemKey: string; sig: string; approving: Approving }) {
   const [reviews, setReviews] = useState<Review[]>([])
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -59,17 +67,28 @@ export function Findings({ itemKey, sig }: { itemKey: string; sig: string }) {
       stop = true
     }
   }, [itemKey, sig])
-  if (error) return <div className="error small">{error}</div>
+  const { mrs, data, onData } = approving
+  const row = (seen: ReviewedMr, unposted: number, inCard: boolean) =>
+    data?.fetchedAt ? <ApproveRow key={seen.ref} seen={seen} mr={data.items.find((m) => m.ref === seen.ref)} me={data.me ?? ''} unposted={unposted} onData={onData} inCard={inCard} /> : null
+  // MRs without a findings card (e.g. an approval check that found nothing) still get their button.
+  const rest = mrs.filter((m) => !reviews.some((r) => r.mr === m.ref))
+  // Reviewed twice in one session: only the newest card has the button.
+  const approveIn = (r: Review, n: number) => {
+    const seen = mrs.find((m) => m.ref === r.mr)
+    return seen && reviews.findIndex((x) => x.mr === r.mr) === n ? row(seen, r.findings.filter((f) => !f.posted).length, true) : null
+  }
   return (
     <>
+      {error && <div className="error small">{error}</div>}
+      {rest.length > 0 && data?.fetchedAt && <div className="card approve-list">{rest.map((m) => row(m, 0, false))}</div>}
       {reviews.map((r, n) => (
-        <ReviewCard key={r.findings[0]?.id ?? `${r.mr}${n}`} review={r} itemKey={itemKey} onReviews={setReviews} />
+        <ReviewCard key={r.findings[0]?.id ?? `${r.mr}${n}`} review={r} itemKey={itemKey} onReviews={setReviews} approve={approveIn(r, n)} />
       ))}
     </>
   )
 }
 
-function ReviewCard({ review: r, itemKey, onReviews }: { review: Review; itemKey: string; onReviews: (r: Review[]) => void }) {
+function ReviewCard({ review: r, itemKey, onReviews, approve }: { review: Review; itemKey: string; onReviews: (r: Review[]) => void; approve: ReactNode }) {
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [texts, setTexts] = useState<Record<string, string>>({})
   const [editing, setEditing] = useState<string | null>(null)
@@ -83,15 +102,6 @@ function ReviewCard({ review: r, itemKey, onReviews }: { review: Review; itemKey
   const name = r.mr.split('/').pop()
 
   async function post(list: Finding[]) {
-    const general = list.filter((f) => f.place === 'general').length
-    const lines = list.map((f) => `- ${f.label} ${f.file ? `${f.file.split('/').pop()}${f.line ? `:${f.line}` : ''}` : ''} ${f.title || textOf(f).slice(0, 70)}${f.place === 'general' ? ' (general comment)' : ''}`)
-    const question = [
-      `Post ${plural(list.length, 'comment')} on ${r.mr} in GitLab, in your name? The author is notified.`,
-      lines.join('\n'),
-      general ? `${general} of them cannot go on a line, because ${r.diffGone ? 'GitLab no longer has the reviewed diff' : "the line is not in the MR's diff"}.` : '',
-      r.outdated ? 'The author pushed since this review. The comments go on the reviewed version, so check they still apply.' : '',
-    ]
-    if (!confirm(question.filter(Boolean).join('\n\n'))) return
     setBusy(true)
     setError(null)
     setErrors({})
@@ -134,11 +144,12 @@ function ReviewCard({ review: r, itemKey, onReviews }: { review: Review; itemKey
             <button className="ghost" disabled={busy} onClick={() => setPicked(chosen.length ? new Set() : new Set(open.map((f) => f.id)))}>
               {chosen.length ? 'Select none' : 'Select all'}
             </button>
-            <button className="primary" disabled={busy || !chosen.length} onClick={() => post(chosen)}>
+            <button className="primary" disabled={busy || !chosen.length} title="Posts right away on GitLab, in your name" onClick={() => post(chosen)}>
               {busy ? 'Posting...' : chosen.length ? `Post ${plural(chosen.length, 'comment')}` : 'Post selected'}
             </button>
           </div>
         )}
+        {approve}
       </div>
       {r.headline && <Markdown text={r.headline} />}
       {r.outdated && <p className="tone-warn small">The author pushed since this review, so some findings may be fixed already.</p>}
@@ -186,7 +197,7 @@ function ReviewCard({ review: r, itemKey, onReviews }: { review: Review; itemKey
             ) : (
               <>
                 {!r.error && (
-                  <button className="ghost" disabled={busy || !textOf(f).trim()} onClick={() => post([f])}>
+                  <button className="ghost" disabled={busy || !textOf(f).trim()} title="Posts right away on GitLab, in your name" onClick={() => post([f])}>
                     {f.place === 'line' ? 'Post on the line' : 'Post as comment'}
                   </button>
                 )}

@@ -1,3 +1,4 @@
+import { SideSlot } from './Side.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { api, needsSetup, type SetupData } from './api.ts'
 import { SetupView } from './Setup.tsx'
@@ -57,7 +58,9 @@ export function App() {
   const todo = useTodo()
   // Tickets you could pick up now: in progress or to do (not backlog).
   const todoCount = todo.data?.items.filter((i) => i.state.type === 'started' || i.state.type === 'unstarted').length ?? 0
-  const wide = selected === 'inbox' || selected === 'reviews' || selected === 'todo'
+  // These pages put their own list below the tabs; the others show the runs.
+  const ownList = selected === 'inbox' || selected === 'reviews' || selected === 'todo'
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
   // MR and ticket refs in any rendered text resolve against every URL valet has seen.
   const reviewUrls = useMemo(() => reviews.data?.items.map((m) => m.url) ?? [], [reviews.data])
   const linkCtx = useMemo(
@@ -88,11 +91,11 @@ export function App() {
   }, [refresh, live])
 
   return (
-    <div className={`layout ${wide ? 'slim' : ''}`}>
+    <div className="layout">
       <aside>
         <h1>
           <img className="logo" src="/logo-mark.png" alt="" width="32" height="32" />
-          valet <span>hand over a ticket, get back an MR</span>
+          valet
         </h1>
         <button className={`new ${selected === 'inbox' ? 'on' : ''}`} onClick={() => setSelected('inbox')}>
           Inbox{inbox.data?.needsYou ? <span className="badge">{inbox.data.needsYou}</span> : null}
@@ -101,15 +104,14 @@ export function App() {
           My Todo{todoCount ? <span className="badge quiet">{todoCount}</span> : null}
         </button>
         <button className={`new ${selected === 'reviews' ? 'on' : ''}`} onClick={() => setSelected('reviews')}>
-          Reviews{reviews.data?.needsYou ? <span className="badge">{reviews.data.needsYou}</span> : null}
+          Review tasks{reviews.data?.needsYou ? <span className="badge">{reviews.data.needsYou}</span> : null}
         </button>
         <button className={`new ${selected === null ? 'on' : ''}`} onClick={() => setSelected(null)}>
           New task
         </button>
-        <ThemeToggle />
         {/* No Setup button: the screen opens by itself when a required tool is missing. */}
-        {/* On the two-pane screens the sidebar shrinks to give the panes room (runs are in the inbox). */}
-        {!wide && <ul className="runs">
+        <div className="side-list" ref={setSlot} hidden={!ownList} />
+        {!ownList && <ul className="runs">
           {runs.map((r) => (
             <li key={r.id} className={r.id === selected ? 'active' : ''} onClick={() => setSelected(r.id)}>
               <span className={`dot ${r.status}`} />
@@ -123,8 +125,10 @@ export function App() {
           ))}
           {runs.length === 0 && <li className="empty">No runs yet</li>}
         </ul>}
+        <ThemeToggle />
       </aside>
       <main>
+        <SideSlot.Provider value={slot}>
         <LinkCtx.Provider value={linkCtx}>
         {selected === 'setup' ? (
           setup && <SetupView data={setup} onChange={loadSetup} />
@@ -140,6 +144,7 @@ export function App() {
           <ChatView onStarted={(id) => (refresh(), setSelected(id))} />
         )}
         </LinkCtx.Provider>
+        </SideSlot.Provider>
       </main>
     </div>
   )

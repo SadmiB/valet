@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { type Ask, askLine, askOf } from './asks.ts'
 import { type PostStatus, postStatus } from './findings.ts'
 import { isReviewRun, reviewedMrs, type ReviewedMr } from './reviewRuns.ts'
 import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from './runs.ts'
@@ -71,6 +72,8 @@ export interface InboxItem {
   tasks?: number
   /** Stopped before it finished. */
   stopped?: boolean
+  /** What Claude is asking you right now. */
+  ask?: Ask
   /** What valet can do to this session from the card. */
   can: { reply: boolean; stop: boolean; forReal: boolean }
   /** Why reply is off, when it is. */
@@ -117,6 +120,8 @@ interface AgentRow {
   startedAt?: number
   status?: string
   state?: string
+  /** With status "waiting": "input needed" or "permission prompt". */
+  waitingFor?: string
 }
 
 async function agentRows(): Promise<AgentRow[]> {
@@ -167,18 +172,20 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
   const key = `claude:${row.sessionId}`
   if (row.kind === 'interactive') {
     const busy = row.status === 'busy'
+    const ask = askOf(row, {})
     if (busy) lastBusy.set(key, new Date().toISOString())
     const since = lastBusy.get(key) ?? iso(row.startedAt)
     return {
       key,
       source: 'interactive',
       title: row.name || path.basename(row.cwd ?? '') || 'Terminal session',
-      state: busy ? 'working' : 'idle',
-      detail: busy ? 'Working in a terminal.' : 'Open in a terminal, waiting for your input.',
+      state: ask ? 'blocked' : busy ? 'working' : 'idle',
+      ask,
+      detail: ask ? askLine(ask) : busy ? 'Working in a terminal.' : 'Open in a terminal, waiting for your input.',
       cwd: row.cwd ?? '',
       links: [],
       updatedAt: since,
-      sig: busy ? 'busy' : `idle@${since}`,
+      sig: ask ? `ask|${ask.kind}|${ask.text}` : busy ? 'busy' : `idle@${since}`,
       needsYou: false,
       open: `claude --resume ${row.sessionId}`,
       can: { reply: false, stop: false, forReal: false },
@@ -192,6 +199,7 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
   const tasks = Number(job.inFlight?.tasks ?? 0)
   const finishedWithTasks = row.status === 'busy' && job.state === 'done' && tasks > 0
   const state = row.status === 'busy' && !finishedWithTasks ? 'working' : toState(job.state === 'blocked' ? 'blocked' : finishedWithTasks ? 'done' : (row.state ?? job.state))
+  const ask = state === 'blocked' ? askOf(row, job) : undefined
   const detail = short(job.detail, 400) + (finishedWithTasks ? ` (${tasks} background task${tasks > 1 ? 's' : ''} still running)` : '')
   const links = (Array.isArray(job.children) ? job.children : [])
     .filter((c: any) => typeof c?.href === 'string' && /^https:\/\//.test(c.href))
@@ -201,12 +209,14 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
     source: 'background',
     title: job.name || row.name || row.id || 'Background session',
     state,
+    ask,
     detail,
     intent: job.intent ? short(job.intent, 800) : undefined,
     cwd: job.worktreePath ?? row.cwd ?? job.cwd ?? '',
     links,
     updatedAt: iso(job.lastTerminalAt ?? job.updatedAt ?? row.startedAt),
-    sig: `${state}|${detail}`,
+    // A new question is news, also when the session's status text stayed the same.
+    sig: `${state}|${detail}${row.status === 'waiting' && ask ? `|${ask.kind}|${ask.text}` : ''}`,
     needsYou: false,
     loaded: !!row.id && !!row.pid,
     tasks: (row.pid && tasks) || undefined,
@@ -558,7 +568,7 @@ export async function listInbox(): Promise<InboxList> {
         title: t.title,
         rawTitle: i.title,
         titleSource: t.titleSource,
-        summary: (wrong ? undefined : t.status) ?? plain(i.detail),
+        summary: i.ask ? askLine(i.ask) : (wrong ? undefined : t.status) ?? plain(i.detail),
         needsYou: ATTENTION.includes(i.state) && dismissed[i.key] !== i.sig && !(i.stopped && dismissed[i.key]),
         review,
         mrs: isReview && !LIVE.has(i.state) ? reviewedMrs(from) : undefined,

@@ -1,9 +1,11 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { SideList } from './Side.tsx'
 import { api } from './api.ts'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
-import { ApproveBar, type ReviewedMr, type ReviewsData } from './Reviews.tsx'
+import { type ReviewedMr, type ReviewsData } from './Reviews.tsx'
+import { type Ask, AskCard } from './Ask.tsx'
 import { Findings, PostPill } from './Findings.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
@@ -33,6 +35,7 @@ export interface InboxItem {
   fromRun?: string
   review?: { posted: number; total: number }
   mrs?: ReviewedMr[]
+  ask?: Ask
   loaded?: boolean
   tasks?: number
 }
@@ -297,7 +300,7 @@ export function InboxView({
 
       <LinkCtx.Provider value={linkCtx}>
       <div className="inbox-split">
-        <div className="inbox-list">
+        <SideList>
           <div className="group-toggle">
             Group by
             {(['domain', 'project', 'status'] as GroupBy[]).map((g) => (
@@ -358,7 +361,7 @@ export function InboxView({
             </button>
           )}
           {!data.items.length && <p className="muted small">No sessions yet.</p>}
-        </div>
+        </SideList>
 
         <div className="inbox-detail-pane">
           {selected ? (
@@ -470,7 +473,7 @@ function Detail({
   const isRun = !!i.runId
   const NEW = '\u0000new'
   const domainPicker = (
-    <label className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domainSource === 'rule' ? 'Started from Reviews' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
+    <label className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domainSource === 'rule' ? 'Started from Review tasks' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
       Domain
       <select
         value={i.domain ?? ''}
@@ -599,7 +602,6 @@ function Detail({
           )
         )}
       </div>
-      {i.mrs && <ApproveBar mrs={i.mrs} unposted={i.review ? i.review.total - i.review.posted : 0} data={reviews} onData={onReviews} />}
       {error && <div className="error small">{error}</div>}
     </div>
   )
@@ -617,18 +619,20 @@ function Detail({
   return (
     <div className="detail">
       {bar}
-      <SessionHistory item={i} replyTick={replyTick} busy={busy} onReply={(message, interrupt) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt })} />
+      <SessionHistory item={i} approving={{ mrs: i.mrs ?? [], data: reviews, onData: onReviews }} replyTick={replyTick} busy={busy} onReply={(message, interrupt) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt })} />
     </div>
   )
 }
 
 function SessionHistory({
   item: i,
+  approving,
   replyTick,
   busy,
   onReply,
 }: {
   item: InboxItem
+  approving: { mrs: ReviewedMr[]; data: ReviewsData | null; onData: (d: ReviewsData) => void }
   replyTick: number
   busy: string
   onReply: (message: string, interrupt?: boolean) => Promise<any>
@@ -692,6 +696,10 @@ function SessionHistory({
   // While it works, a reply has to interrupt it: stop, then continue with your message.
   const interrupting = !i.can.reply && i.can.stop && i.state === 'working' && i.source === 'background'
 
+  async function answer(message: string) {
+    if (!busy && (await onReply(message))) setSent(message)
+  }
+
   async function send() {
     const message = text.trim()
     // Ignore a second Enter while the first reply is still being sent.
@@ -713,6 +721,8 @@ function SessionHistory({
           <Markdown text={i.detail || 'No status reported.'} className="inline" />
         </div>
 
+        {i.ask && <AskCard key={i.sig} ask={i.ask} canAnswer={i.can.reply} note={i.replyNote} open={i.open} terminal={i.source === 'interactive'} busy={!!busy} onAnswer={answer} />}
+
         {sent && (
           <div className="card you">
             <div className="card-label">You replied · just now</div>
@@ -730,7 +740,7 @@ function SessionHistory({
           </div>
         )}
         {/* A finished review: its findings, ready to post on the MR. */}
-        {i.state !== 'working' && i.state !== 'queued' && <Findings key={i.key} itemKey={i.key} sig={i.sig} />}
+        {i.state !== 'working' && i.state !== 'queued' && <Findings key={i.key} itemKey={i.key} sig={i.sig} approving={approving} />}
         {latest && (
           <div className="card latest">
             <div className="card-label">Latest update · {ago(latest.at)}</div>

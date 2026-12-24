@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { SideList } from './Side.tsx'
 import { api } from './api.ts'
 import type { InboxItem } from './Inbox.tsx'
 import { Markdown } from './Markdown.tsx'
@@ -201,7 +202,7 @@ export function ReviewsView({
     <div className="inbox">
       <header className="chat-head">
         <div>
-          <h2>{data ? (data.needsYou ? `${data.needsYou} MR${data.needsYou === 1 ? '' : 's'} need your review` : 'No MR needs your review') : 'Reviews'}</h2>
+          <h2>{data ? (data.needsYou ? `${data.needsYou} MR${data.needsYou === 1 ? '' : 's'} need your review` : 'No MR needs your review') : 'Review tasks'}</h2>
           <p className="muted small">
             Open GitLab MRs where you are a reviewer{data?.me ? ` (@${data.me})` : ''}.{' '}
             {data?.fetchedAt ? `Updated ${ago(data.fetchedAt)}.` : ''} Keys: <kbd>j</kbd> <kbd>k</kbd> move, <kbd>g</kbd> open in GitLab.
@@ -237,7 +238,6 @@ export function ReviewsView({
           <button className={`ghost ${settings ? 'primary' : ''}`} disabled={!data} onClick={() => (setBulk(null), setSettings(!settings))}>
             <i className={`auto-dot ${data?.auto.enabled ? 'on' : ''}`} /> Auto review: {data?.auto.enabled ? 'on' : 'off'}
           </button>
-          <input className="review-search" placeholder="Filter: repo, title, author" value={query} onChange={(e) => setQuery(e.target.value)} />
           <button
             className="ghost"
             disabled={data?.refreshing}
@@ -251,7 +251,8 @@ export function ReviewsView({
       {data?.error && <div className="error review-error">{data.error}</div>}
 
       <div className="inbox-split">
-        <div className="inbox-list">
+        <SideList>
+          <input className="review-search" placeholder="Filter: repo, title, author" value={query} onChange={(e) => setQuery(e.target.value)} />
           {!data || (!data.fetchedAt && data.refreshing) ? (
             <p className="muted small">Loading MRs from GitLab (about 25 seconds the first time)...</p>
           ) : (
@@ -269,7 +270,7 @@ export function ReviewsView({
             )
           )}
           {data?.fetchedAt && !data.items.length && <p className="muted small">No open MRs where you are a reviewer.</p>}
-        </div>
+        </SideList>
         <div className="inbox-detail-pane">
           {settings && data ? (
             <AutoSettings auto={data.auto} onData={onData} onClose={() => setSettings(false)} />
@@ -427,6 +428,10 @@ function Bulk({
                   {m.ref.replace(/^peter-park\//, '')} · @{m.author} · {covered(m) ?? plan(m)}
                 </span>
               </span>
+              {goingOn(m) && <GoingPill going={goingOn(m)!} />}
+              <a className="bulk-open" href={m.url} target="_blank" rel="noreferrer" title={`Open ${m.ref} in GitLab`}>
+                Open MR ↗
+              </a>
             </label>
           ))}
         </div>
@@ -724,19 +729,8 @@ export interface ReviewedMr {
   verdict?: Verdict
 }
 
-/** In the inbox: approve the MRs a finished review session looked at, without going to Reviews. */
-export function ApproveBar({ mrs, unposted, data, onData }: { mrs: ReviewedMr[]; unposted: number; data: ReviewsData | null; onData: (d: ReviewsData) => void }) {
-  if (!mrs.length || !data?.fetchedAt) return null
-  return (
-    <div className="approve-bar">
-      {mrs.map((r) => (
-        <ApproveRow key={r.ref} seen={r} mr={data.items.find((m) => m.ref === r.ref)} me={data.me ?? ''} unposted={unposted} onData={onData} />
-      ))}
-    </div>
-  )
-}
-
-function ApproveRow({ seen, mr: m, me, unposted, onData }: { seen: ReviewedMr; mr?: ReviewMr; me: string; unposted: number; onData: (d: ReviewsData) => void }) {
+/** In the inbox: approve an MR a finished review session looked at, next to what it found. */
+export function ApproveRow({ seen, mr: m, me, unposted, onData, inCard }: { seen: ReviewedMr; mr?: ReviewMr; me: string; unposted: number; onData: (d: ReviewsData) => void; /** Its card names the MR already. */ inCard: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const name = seen.ref.split('/').pop()
@@ -768,9 +762,11 @@ function ApproveRow({ seen, mr: m, me, unposted, onData }: { seen: ReviewedMr; m
 
   return (
     <div className="approve-row">
-      <a href={url} target="_blank" rel="noreferrer">
-        {name}
-      </a>
+      {!inCard && (
+        <a href={url} target="_blank" rel="noreferrer">
+          {name}
+        </a>
+      )}
       {seen.verdict && <span className={`pill ${VERDICT[seen.verdict].tone}`}>Verdict: {VERDICT[seen.verdict].label}</span>}
       {pushed && <span className="pill warn">New commits since</span>}
       <span className="grow" />
