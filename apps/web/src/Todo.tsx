@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { SideList } from './Side.tsx'
 import { api } from './api.ts'
 import { kept, useKeep, useShowSelected } from './keep.ts'
+import { confirmed, keyTaken, Pick } from './ui.tsx'
 import { domainColor } from './colors.ts'
 import { Markdown } from './Markdown.tsx'
 
@@ -150,7 +151,7 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, textarea, select')) return
+      if (keyTaken(e)) return
       const at = visible.findIndex((i) => i.id === selected?.id)
       if (e.key === 'j' || e.key === 'k') {
         const next = visible[Math.min(visible.length - 1, Math.max(0, at + (e.key === 'j' ? 1 : -1)))]
@@ -179,7 +180,7 @@ export function TodoView({ data, onData, onOpenRun, loginError }: { data: TodoDa
           <button
             className="ghost"
             title="Forget the Linear sign-in"
-            onClick={() => confirm('Disconnect Linear? Valet forgets the sign-in; your tickets are not touched.') && api<TodoData>('/api/todo/disconnect', { method: 'POST' }).then(onData)}
+            onClick={async () => (await confirmed({ title: 'Disconnect Linear?', text: 'valet forgets the sign-in. Your tickets are not touched.', action: 'Disconnect', danger: true })) && api<TodoData>('/api/todo/disconnect', { method: 'POST' }).then(onData)}
           >
             Disconnect
           </button>
@@ -297,7 +298,7 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
   const d = i.dueDate ? due(i.dueDate) : null
 
   async function start() {
-    if (mode === 'ship' && !confirm(`Ship ${i.identifier} with ${model}, ${effort} effort?\n\nClaude plans, implements, reviews and tests it, then pushes a branch, opens a DRAFT MR and comments on the Linear ticket. Nothing is merged.`)) return
+    if (mode === 'ship' && !(await confirmed({ title: `Ship ${i.identifier} with ${model}, ${effort} effort?`, text: 'Claude plans, implements, reviews and tests it, then pushes a branch, opens a DRAFT MR and comments on the Linear ticket. Nothing is merged.', action: 'Ship it' }))) return
     setBusy(true)
     setError(null)
     try {
@@ -411,25 +412,11 @@ function Detail({ item: i, onOpenRun }: { item: TodoItem; onOpenRun: (id: string
           <div className="row start-row">
             <label>
               Model
-              <select value={model} onChange={(e) => setModel(e.target.value)}>
-                {MODELS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                    {m === s.model ? ' (suggested)' : ''}
-                  </option>
-                ))}
-              </select>
+              <Pick label="Model" value={model} onChange={setModel} options={MODELS.map((m) => ({ value: m, label: m === s.model ? `${m} (suggested)` : m }))} />
             </label>
             <label>
               Effort
-              <select value={effort} onChange={(e) => setEffort(e.target.value)}>
-                {EFFORTS.map((x) => (
-                  <option key={x} value={x}>
-                    {x}
-                    {x === s.effort ? ' (suggested)' : ''}
-                  </option>
-                ))}
-              </select>
+              <Pick label="Effort" value={effort} onChange={setEffort} options={EFFORTS.map((x) => ({ value: x, label: x === s.effort ? `${x} (suggested)` : x }))} />
             </label>
             <label className="grow">
               Repo

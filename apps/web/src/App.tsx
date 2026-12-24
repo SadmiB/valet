@@ -8,6 +8,7 @@ import { InboxView, useInbox } from './Inbox.tsx'
 import { ReviewsView, useReviews } from './Reviews.tsx'
 import { TodoView, useTodo } from './Todo.tsx'
 import { ThemeToggle } from './Theme.tsx'
+import { Dialogs } from './ui.tsx'
 import { buildLinkContext, LinkCtx, Markdown } from './Markdown.tsx'
 
 type Kind = 'review' | 'ship' | 'task' | 'chat' | 'check'
@@ -101,6 +102,7 @@ export function App() {
 
   return (
     <div className="layout">
+      <Dialogs />
       <aside>
         <h1>
           <img className="logo" src="/logo-mark.png" alt="" width="32" height="32" />

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { SideList } from './Side.tsx'
 import { api } from './api.ts'
 import { kept, useKeep } from './keep.ts'
+import { askText, confirmed, keyTaken, More, Pick } from './ui.tsx'
 import { buildLinkContext, extractAsks, LinkCtx, Markdown } from './Markdown.tsx'
 import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
@@ -218,12 +219,21 @@ export function InboxView({
   const selected = data?.items.find((i) => i.key === selectedKey) ?? visible[0] ?? null
   useKeep('inbox', selected?.key)
 
-  const post = (url: string, body: unknown) => api<InboxData>(url, { method: 'POST', body: JSON.stringify(body) }).then(onData)
+  const post = (url: string, body: unknown) => api<InboxData>(url, { method: 'POST', body: JSON.stringify(body) }).then(onData).catch((err) => setCloseErrors([(err as Error).message]))
   const [closeErrors, setCloseErrors] = useState<string[]>([])
   // Clears the items and closes their Claude sessions; the conversations are kept.
-  const dismiss = (items: InboxItem[]) => {
+  const dismiss = async (items: InboxItem[]) => {
     const tasks = items.filter((i) => i.tasks)
-    if (tasks.length && !confirm(`${tasks.length === 1 ? `"${tasks[0].title}" still runs` : `${tasks.length} of these sessions still run`} background tasks (e.g. a server or a monitor). Claude stops following them, but a command it started can keep running on this computer. Close anyway?`)) return
+    if (
+      tasks.length &&
+      !(await confirmed({
+        title: tasks.length === 1 ? 'Close it with background tasks running?' : `Close ${tasks.length} sessions with background tasks running?`,
+        text: `${tasks.length === 1 ? `"${tasks[0].title}" still runs` : 'They still run'} background tasks, for example a server or a monitor. Claude stops following them, but a command it started can keep running on this computer.`,
+        action: 'Close anyway',
+        danger: true,
+      }))
+    )
+      return
     setCloseErrors([])
     // Move to the next item that needs you, so clearing the list is one key per item.
     if (selected && items.some((i) => i.key === selected.key)) {
@@ -239,7 +249,7 @@ export function InboxView({
   // j/k move, r replies, e is done with it, o opens a valet run full page. Ignored while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName)) return
+      if (keyTaken(e)) return
       const at = selected ? visible.findIndex((i) => i.key === selected.key) : -1
       if (e.key === 'j' && visible.length) setSelectedKey(visible[Math.min(at + 1, visible.length - 1)].key)
       else if (e.key === 'k' && visible.length) setSelectedKey(visible[Math.max(at - 1, 0)].key)
@@ -262,8 +272,8 @@ export function InboxView({
       tagColor={groupBy !== 'domain' && i.domain ? domainColor(i.domain) : undefined}
       selected={i.key === selected?.key} onSelect={() => setSelectedKey(i.key)} />
   )
-  const renameGroup = (name: string) => {
-    const to = prompt(`Rename the domain "${name}" to:`, name)
+  const renameGroup = async (name: string) => {
+    const to = await askText({ title: 'Rename domain', input: name, label: 'New name', action: 'Rename' })
     if (to && to.trim() && to.trim() !== name) post('/api/inbox/domains/rename', { from: name, to })
   }
   const pickGroup = (g: GroupBy) => {
@@ -283,7 +293,7 @@ export function InboxView({
         <div>
           <h2>{[need.length ? `${need.length} need${need.length === 1 ? 's' : ''} you` : '', finished.length ? `${finished.length} finished` : '', working.length ? `${working.length} working` : ''].filter(Boolean).join(' · ') || 'All caught up'}</h2>
           <p className="muted small">
-            Every Claude session on this machine and every valet run. Keys: <kbd>j</kbd> <kbd>k</kbd> move, <kbd>r</kbd> reply, <kbd>e</kbd> done with it,{' '}
+            Every Claude session on this machine. Keys: <kbd>j</kbd> <kbd>k</kbd> move, <kbd>r</kbd> reply, <kbd>e</kbd> done with it,{' '}
             <kbd>o</kbd> open run.
           </p>
         </div>
@@ -293,9 +303,9 @@ export function InboxView({
               Turn on notifications
             </button>
           )}
-          {perm === 'denied' && <span className="muted small">Notifications are blocked for this site in your browser.</span>}
+          {perm === 'denied' && <span className="muted small">Notifications are blocked in your browser</span>}
           {need.length > 1 && (
-            <button className="ghost" onClick={() => confirm(`Mark all ${need.length} as dealt with? Their Claude sessions are closed; the conversations are kept, and you can put them back.`) && dismiss(need)}>
+            <button className="ghost" onClick={async () => (await confirmed({ title: `Mark all ${need.length} as dealt with?`, text: 'Their Claude sessions are closed. The conversations are kept, and you can put them back.', action: 'Clear all' })) && dismiss(need)}>
               Clear all
             </button>
           )}
@@ -308,8 +318,7 @@ export function InboxView({
       <LinkCtx.Provider value={linkCtx}>
       <div className="inbox-split">
         <SideList>
-          <div className="group-toggle">
-            Group by
+          <div className="group-toggle" role="group" aria-label="Group by">
             {(['domain', 'project', 'status'] as GroupBy[]).map((g) => (
               <button key={g} className={groupBy === g ? 'on' : ''} onClick={() => pickGroup(g)}>
                 {g}
@@ -320,7 +329,7 @@ export function InboxView({
                 className="resort"
                 title="Let the model sort every session again. Sessions you moved by hand stay where you put them."
                 disabled={data.sortingDomains}
-                onClick={() => confirm('Sort all sessions into domains again? Sessions you moved by hand stay put.') && post('/api/inbox/domains/resort', {})}
+                onClick={async () => (await confirmed({ title: 'Sort all sessions again?', text: 'The model puts every session into a domain again. Sessions you moved by hand stay put.', action: 'Sort again' })) && post('/api/inbox/domains/resort', {})}
               >
                 {data.sortingDomains ? 'sorting...' : 're-sort'}
               </button>
@@ -335,7 +344,7 @@ export function InboxView({
               return (
                 <div key={g.name} className={`project-group ${groupBy === 'domain' && g.name !== NO_PROJECT ? 'colored' : ''}`} style={groupBy === 'domain' && g.name !== NO_PROJECT ? ({ '--g': domainColor(g.name) } as React.CSSProperties) : undefined}>
                   <div className="project-head">
-                    <button className="project-name" onClick={() => toggleProject(g.name)}>
+                    <button className="project-name" aria-expanded={!collapsed.has(g.name)} title={`${label}: ${g.items.length} session${g.items.length === 1 ? '' : 's'}, ${n} need${n === 1 ? 's' : ''} you`} onClick={() => toggleProject(g.name)}>
                       <span className="caret">{collapsed.has(g.name) ? '▸' : '▾'}</span> <span className="label">{label}</span>
                       <span className="count">{g.items.length}</span>
                     </button>
@@ -344,7 +353,7 @@ export function InboxView({
                         ✎
                       </button>
                     )}
-                    <span className="meta">{[n ? `${n} need you` : '', w ? `${w} working` : '', !n && !w ? `${g.items.length} dealt with` : ''].filter(Boolean).join(' · ')}</span>
+                    <span className="meta">{w ? `${w} working` : ''}</span>
                   </div>
                   {!collapsed.has(g.name) && g.items.map(row)}
                 </div>
@@ -480,28 +489,18 @@ function Detail({
   const isRun = !!i.runId
   const NEW = '\u0000new'
   const domainPicker = (
-    <label className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domainSource === 'rule' ? 'Started from Review tasks' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
-      Domain
-      <select
+    <span className="domain-pick" title={i.domainSource === 'manual' ? 'You put it here' : i.domainSource === 'rule' ? 'Started from Review tasks' : i.domain ? 'Suggested by the model: change it if it is wrong' : ''}>
+      <Pick
+        label="Domain"
+        placeholder="Not sorted yet"
         value={i.domain ?? ''}
-        onChange={(e) => {
-          const v = e.target.value
-          if (v === NEW) {
-            const name = prompt('New domain name:')
-            if (name?.trim()) onMove(name)
-          } else if (v) onMove(v)
+        options={[...domains, { value: NEW, label: 'New domain...' }]}
+        onChange={async (v) => {
+          const name = v === NEW ? await askText({ title: 'New domain', text: 'This session moves into it.', input: '', label: 'Name', action: 'Create' }) : v
+          if (name?.trim()) onMove(name)
         }}
-      >
-        {!i.domain && <option value="">Not sorted yet</option>}
-        {domains.map((d) => (
-          <option key={d} value={d}>
-            {d}
-          </option>
-        ))}
-        <option value={NEW}>New domain...</option>
-      </select>
-      {i.domainSource === 'auto' && <span className="meta">suggested</span>}
-    </label>
+      />
+    </span>
   )
   const bar = (
     <div className={`detail-bar ${isRun ? 'slim' : ''}`}>
@@ -511,16 +510,6 @@ function Detail({
             <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
             <PostPill status={i.review} />
             <h3 title={i.rawTitle && i.rawTitle !== i.title ? `Claude calls it: ${i.rawTitle}` : undefined}>{i.title}</h3>
-            <button
-              className="rename"
-              title={i.titleSource === 'manual' ? 'Rename (empty goes back to the written title)' : 'Rename this session in valet'}
-              onClick={() => {
-                const t = prompt('Title for this session (leave empty to go back to the written one):', i.titleSource === 'manual' ? i.title : '')
-                if (t !== null) onRename(t)
-              }}
-            >
-              ✎
-            </button>
           </div>
           <div className="meta">
             {SOURCE_LABEL[i.source]} · {ago(i.updatedAt)}
@@ -574,7 +563,7 @@ function Detail({
             className="ghost primary"
             disabled={!!busy}
             onClick={async () => {
-              if (!confirm(`Run "${i.title}" for real? It pushes a branch, opens a draft MR/PR and updates the ticket. It never merges.`)) return
+              if (!(await confirmed({ title: 'Run it for real?', text: `"${i.title}" pushes a branch, opens a draft MR or PR and updates the ticket. It never merges.`, action: 'Run for real' }))) return
               const res = await act('real', '/api/inbox/for-real', { key: i.key })
               if (res?.id) onOpenRun(res.id)
             }}
@@ -586,22 +575,9 @@ function Detail({
           <button
             className="ghost danger"
             disabled={!!busy}
-            onClick={() => confirm(`Stop "${i.title}"? Its conversation is kept.`) && act('stop', '/api/inbox/stop', { key: i.key })}
+            onClick={async () => (await confirmed({ title: 'Stop this session?', text: `"${i.title}" stops what it is doing. Its conversation is kept.`, action: 'Stop', danger: true })) && act('stop', '/api/inbox/stop', { key: i.key })}
           >
             {busy === 'stop' ? 'Stopping...' : 'Stop'}
-          </button>
-        )}
-        {i.source === 'background' && i.state !== 'working' && (
-          <button
-            className="ghost"
-            disabled={!!busy}
-            title="Remove the session from Claude's list and delete its worktree if that is safe. Its conversation is kept."
-            onClick={() =>
-              confirm(`Remove "${i.title}"?\n\nClaude takes it off its session list and deletes its worktree if that is safe (no unpushed work). The conversation itself is kept.`) &&
-              act('remove', '/api/inbox/remove', { key: i.key })
-            }
-          >
-            {busy === 'remove' ? 'Removing...' : 'Remove'}
           </button>
         )}
         <span className="grow" />
@@ -616,6 +592,35 @@ function Detail({
               Put back
             </button>
           )
+        )}
+        {!isRun && (
+          <More
+            items={[
+              {
+                label: 'Rename...',
+                onSelect: async () => {
+                  const t = await askText({ title: 'Rename session', text: 'Only in valet. Leave it empty to go back to the written title.', input: i.titleSource === 'manual' ? i.title : '', label: 'Title', action: 'Rename' })
+                  if (t !== null) onRename(t)
+                },
+              },
+              ...(i.source === 'background' && i.state !== 'working'
+                ? [
+                    {
+                      label: busy === 'remove' ? 'Removing...' : 'Remove...',
+                      danger: true,
+                      disabled: !!busy,
+                      onSelect: async () =>
+                        (await confirmed({
+                          title: 'Remove this session?',
+                          text: `Claude takes "${i.title}" off its session list and deletes its worktree if that is safe (no unpushed work). The conversation itself is kept.`,
+                          action: 'Remove',
+                          danger: true,
+                        })) && act('remove', '/api/inbox/remove', { key: i.key }),
+                    },
+                  ]
+                : []),
+            ]}
+          />
         )}
       </div>
       {error && <div className="error small">{error}</div>}
@@ -781,7 +786,7 @@ function SessionHistory({
       return add(message)
     }
     if (busy) return
-    if (!confirm('It is still working. Stop it now and continue with your message? What it was doing is kept in the conversation.')) return
+    if (!(await confirmed({ title: 'Stop it and send?', text: 'It is still working. It stops now and continues with your message. What it was doing is kept in the conversation.', action: 'Stop and send', danger: true }))) return
     const res = await onReply(message, true)
     if (res) {
       note(message, 'sent')

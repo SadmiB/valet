@@ -2,6 +2,7 @@
 // conversation then goes on in the inbox, where you read the answers and reply.
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api.ts'
+import { Pick } from './ui.tsx'
 
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -59,27 +60,9 @@ export function ChatView({ onStarted }: { onStarted: (runId: string) => void }) 
           }}
         />
         <div className="new-chat-options">
-          <select aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)}>
-            <option value="">Default model</option>
-            {MODELS.map((m) => (
-              <option key={m}>{m}</option>
-            ))}
-          </select>
-          <select aria-label="Effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
-            <option value="">Default effort</option>
-            {EFFORTS.map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-          <select aria-label="Repo" className="grow" value={repo} onChange={(e) => setRepo(e.target.value)}>
-            <option value="">Any repo</option>
-            {repos.map((r) => (
-              <option key={r.path} value={r.path}>
-                {r.name}
-                {r.worktree ? ' (worktree)' : ''}
-              </option>
-            ))}
-          </select>
+          <Pick label="Model" value={model} onChange={setModel} options={[{ value: '', label: 'Default model' }, ...MODELS]} />
+          <Pick label="Effort" value={effort} onChange={setEffort} options={[{ value: '', label: 'Default effort' }, ...EFFORTS]} />
+          <Pick label="Repo" className="grow" value={repo} onChange={setRepo} options={[{ value: '', label: 'Any repo' }, ...repos.map((r) => ({ value: r.path, label: `${r.name}${r.worktree ? ' (worktree)' : ''}` }))]} />
           <button className="primary" disabled={busy || !message.trim()} onClick={send}>
             {busy ? 'Starting...' : 'Send'}
           </button>

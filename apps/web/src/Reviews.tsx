@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { SideList } from './Side.tsx'
 import { api } from './api.ts'
 import { kept, useKeep } from './keep.ts'
+import { confirmed, keyTaken, Pick } from './ui.tsx'
 import type { InboxItem } from './Inbox.tsx'
 import { Markdown } from './Markdown.tsx'
 
@@ -183,7 +184,7 @@ export function ReviewsView({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName)) return
+      if (keyTaken(e)) return
       const at = selected ? visible.findIndex((m) => m.key === selected.key) : -1
       if (e.key === 'j' && visible.length) setSelectedKey(visible[Math.min(at + 1, visible.length - 1)].key)
       else if (e.key === 'k' && visible.length) setSelectedKey(visible[Math.max(at - 1, 0)].key)
@@ -325,17 +326,11 @@ function AutoSettings({ auto, onData, onClose }: { auto: ReviewsData['auto']; on
           <button className={auto.enabled ? 'ghost danger' : 'primary'} disabled={busy} onClick={() => change({ enabled: !auto.enabled })}>
             {busy ? 'Saving...' : auto.enabled ? 'Turn off' : 'Turn on'}
           </button>
-          <label className="auto-limit">
+          <span className="auto-limit">
             At most
-            <select value={auto.perDay} disabled={busy} onChange={(e) => change({ perDay: Number(e.target.value) })}>
-              {[...new Set([3, 5, 10, 20, auto.perDay])]
-                .sort((a, b) => a - b)
-                .map((n) => (
-                  <option key={n}>{n}</option>
-                ))}
-            </select>
+            <Pick label="Reviews a day" value={String(auto.perDay)} disabled={busy} onChange={(v) => change({ perDay: Number(v) })} options={[...new Set([3, 5, 10, 20, auto.perDay])].sort((a, b) => a - b).map(String)} />
             a day
-          </label>
+          </span>
           <button className="ghost" onClick={onClose}>
             Close
           </button>
@@ -528,7 +523,7 @@ function Detail({
 
   // Approve, revoke or merge on GitLab after a confirm that says exactly what changes.
   async function act(action: 'approve' | 'unapprove' | 'merge', question: string, notice: (done: string) => string) {
-    if (!confirm(question)) return
+    if (!(await agreed(action, question))) return
     setBusy(action)
     setError(null)
     try {
@@ -724,6 +719,14 @@ function ThreadCard({ t, me }: { t: Thread; me: string }) {
   )
 }
 
+const ACTION = { approve: 'Approve', unapprove: 'Revoke approval', merge: 'Merge' }
+
+/** Asks before something changes on GitLab: the first line is the question, the rest the details. */
+function agreed(action: keyof typeof ACTION, question: string): Promise<boolean> {
+  const [title, ...rest] = question.split('\n')
+  return confirmed({ title, text: rest.join('\n').trim() || undefined, action: ACTION[action], danger: action === 'unapprove' })
+}
+
 /** One MR a review session looked at, as the inbox knows it. */
 export interface ReviewedMr {
   ref: string
@@ -740,7 +743,7 @@ export function ApproveRow({ seen, mr: m, me, unposted, onData, inCard }: { seen
   const pushed = !!m && !!seen.sha && seen.sha !== m.headSha
 
   async function act(action: 'approve' | 'unapprove', question: string) {
-    if (!m || !confirm(question)) return
+    if (!m || !(await agreed(action, question))) return
     setBusy(true)
     setError(null)
     try {
