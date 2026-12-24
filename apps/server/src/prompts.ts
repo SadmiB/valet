@@ -81,6 +81,16 @@ function workflowPrompt(name: string, args: Record<string, unknown>, finish: str
   ].join('\n')
 }
 
+/** Review an MR in the session that made it. It knows its own reasons, so it is told to let the reviewers judge. */
+export function selfReviewPrompt(mr: string): string {
+  if (!MR_RE.test(mr)) throw new Error('That link is not a GitLab MR.')
+  return [
+    `Review your own merge request ${mr} in this session. If you are in the middle of something, finish that step first.`,
+    workflowPrompt('review-mr', { mr }, 'Then list the findings, most serious first. For each one say whether you agree, and what you would change. Give the reviewers\' findings as they are, also the ones you disagree with.'),
+    'Do not change code, push, or post anything on the MR yet: I decide which findings you fix.',
+  ].join('\n')
+}
+
 const FIND_REPO = `First find the repo this task is about: look for local git clones under ${WORKSPACE} (up to 3 levels deep; folders named "<repo>.<branch>" are worktrees, prefer the main clone) and pick the one the task names or clearly concerns. Say which repo you picked and why. If the task does not make the repo clear, stop and list the likely candidates instead of guessing.`
 
 // A chat gets your message untouched; what valet offers goes in the system prompt instead.

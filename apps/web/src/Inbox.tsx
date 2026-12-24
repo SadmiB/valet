@@ -537,6 +537,15 @@ function Detail({
               <a href={l.href} target="_blank" rel="noreferrer">
                 {l.label}
               </a>
+              {i.source === 'background' && i.can.reply && (
+                <button
+                  disabled={!!busy}
+                  title="Asks this session to run review-mr on its own MR, in the same conversation. Nothing is changed or posted: you decide what it fixes."
+                  onClick={() => act(`self:${l.href}`, '/api/inbox/self-review', { key: i.key, mr: l.href })}
+                >
+                  {busy === `self:${l.href}` ? 'Asking...' : 'Self review'}
+                </button>
+              )}
               {reviewing[l.href] ? (
                 <button title="A review of this MR is running: open it" onClick={() => onOpenRun(reviewing[l.href])}>
                   Reviewing...
@@ -544,13 +553,13 @@ function Detail({
               ) : (
                 <button
                   disabled={!!busy}
-                  title="Runs the review-mr workflow on this MR. Findings stay in valet: nothing is posted to GitLab."
+                  title="Runs review-mr on this MR in a separate, new session that did not write the code. Findings stay in valet: nothing is posted to GitLab."
                   onClick={async () => {
                     const res = await act(`review:${l.href}`, '/api/runs', { kind: 'review', mr: l.href })
                     if (res?.id) onOpenRun(res.id)
                   }}
                 >
-                  {busy === `review:${l.href}` ? 'Starting...' : 'Review'}
+                  {busy === `review:${l.href}` ? 'Starting...' : 'New session review'}
                 </button>
               )}
             </span>
@@ -626,7 +635,7 @@ function Detail({
   return (
     <div className="detail">
       {bar}
-      <SessionHistory item={i} approving={{ mrs: i.mrs ?? [], data: reviews, onData: onReviews }} replyTick={replyTick} busy={busy} onReply={(message, interrupt) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt })} />
+      <SessionHistory key={i.key} item={i} approving={{ mrs: i.mrs ?? [], data: reviews, onData: onReviews }} replyTick={replyTick} busy={busy} onReply={(message, interrupt) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt })} onSend={async (message) => onData(await api<InboxData>('/api/inbox/reply', { method: 'POST', body: JSON.stringify({ key: i.key, message }) }))} />
     </div>
   )
 }
@@ -637,18 +646,23 @@ function SessionHistory({
   replyTick,
   busy,
   onReply,
+  onSend,
 }: {
   item: InboxItem
   approving: { mrs: ReviewedMr[]; data: ReviewsData | null; onData: (d: ReviewsData) => void }
   replyTick: number
   busy: string
   onReply: (message: string, interrupt?: boolean) => Promise<any>
+  /** Adds a message without blocking the rest of the pane; throws when it was not sent. */
+  onSend: (message: string) => Promise<void>
 }) {
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null)
   const [convo, setConvo] = useState<Conversation | null>(null)
   const [runs, setRuns] = useState<WorkflowRun[]>([])
   const [text, setText] = useState('')
-  const [sent, setSent] = useState<string | null>(null)
+  const [sent, setSent] = useState<Sent[]>([])
+  const [tick, setTick] = useState(0)
+  const line = useRef<Promise<void>>(Promise.resolve())
   const [showAll, setShowAll] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
 
@@ -673,7 +687,7 @@ function SessionHistory({
       stop = true
       clearInterval(timer)
     }
-  }, [i.key, i.sig, i.state, wfRunning])
+  }, [i.key, i.sig, i.state, wfRunning, tick])
   // A new session in the pane starts without the previous one's runs.
   useEffect(() => setRuns([]), [i.key])
   useEffect(() => {
@@ -685,9 +699,13 @@ function SessionHistory({
   // The session's own end-of-turn message, else the last thing Claude wrote.
   const latest = entries?.length ? entries[entries.length - 1] : lastClaude ? { at: lastClaude.at, state: '', text: lastClaude.text } : null
   const asks = useMemo(() => (latest && i.state !== 'working' ? extractAsks(latest.text) : []), [latest, i.state])
-  const SHOWN = 8
-  const visibleTurns = showAll ? turns : turns.slice(-SHOWN)
-  const hidden = turns.length - visibleTurns.length + (convo?.earlier ?? 0)
+  // The last 30 turns when you open it. New ones are added below; what you already see stays.
+  const SHOWN = 30
+  const total = turns.length + (convo?.earlier ?? 0)
+  const start = useRef<number | null>(null)
+  if (start.current === null && convo) start.current = Math.max(0, total - SHOWN)
+  const visibleTurns = showAll ? turns : turns.slice(Math.max(0, (start.current ?? 0) - (convo?.earlier ?? 0)))
+  const hidden = total - visibleTurns.length
   // A workflow is part of the conversation: its card follows the turn that started it, i.e. it
   // comes before your first message sent after the start. Older ones fold away with their turns,
   // but one that is still running always shows.
@@ -703,92 +721,164 @@ function SessionHistory({
   // While it works, a reply has to interrupt it: stop, then continue with your message.
   const interrupting = !i.can.reply && i.can.stop && i.state === 'working' && i.source === 'background'
 
+  // It takes messages while it works: they are added, nothing is stopped.
+  const adding = i.can.reply && i.state === 'working' && i.source === 'background'
+  const queued = convo?.queued ?? []
+  // Yours that the transcript does not show yet.
+  const squeeze = (s: string) => s.replace(/\s+/g, ' ').trim()
+  const open = sent.filter((s) => {
+    if (s.state !== 'sent') return true
+    const mine = squeeze(s.text)
+    const later = turns.slice(Math.max(0, turns.length - (total - s.after)))
+    return !queued.some((q) => squeeze(q) === mine) && !later.some((t) => t.role === 'you' && squeeze(t.text) === mine)
+  })
+
+  // Opens at the newest: the decision or the start of Claude's last answer, or the end if that is short.
+  // After that it follows new messages, unless you scrolled up to read.
+  const body = useRef<HTMLDivElement>(null)
+  const anchor = useRef<HTMLDivElement>(null)
+  const opened = useRef(false)
+  const follow = useRef(true)
+  const lastText = turns.at(-1)?.text
+  const newestAt = visibleTurns.length - 1
+  useEffect(() => {
+    const el = body.current
+    if (!el || !convo) return
+    if (!opened.current) {
+      opened.current = true
+      if (anchor.current && !i.ask) el.scrollTop += anchor.current.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
+      else el.scrollTop = el.scrollHeight
+    } else if (follow.current) el.scrollTop = el.scrollHeight
+  }, [convo, total, lastText, sent, i.ask])
+
   async function answer(message: string) {
-    if (!busy && (await onReply(message))) setSent(message)
+    if (!busy && (await onReply(message))) note(message, 'sent')
   }
 
-  async function send() {
+  function note(message: string, state: Sent['state']): number {
+    const id = Date.now() + Math.random()
+    follow.current = true
+    setSent((all) => [...all, { id, text: message, state, after: turns.length + (convo?.earlier ?? 0) }])
+    return id
+  }
+
+  // The box is free at once: messages go out one after the other, in the order you wrote them.
+  function add(message: string) {
+    const id = note(message, 'sending')
+    const set = (s: Partial<Sent>) => setSent((all) => all.map((x) => (x.id === id ? { ...x, ...s } : x)))
+    line.current = line.current.then(() =>
+      onSend(message)
+        .then(() => (set({ state: 'sent' }), setTick((t) => t + 1)))
+        .catch((err) => set({ state: 'failed', error: (err as Error).message })),
+    )
+  }
+
+  async function send(stopFirst = interrupting) {
     const message = text.trim()
-    // Ignore a second Enter while the first reply is still being sent.
-    if (!message || busy) return
-    if (interrupting && !confirm('It is still working. Stop it now and continue with your message? What it was doing is kept in the conversation.')) return
-    const res = await onReply(message, interrupting)
+    if (!message) return
+    if (!stopFirst) {
+      setText('')
+      return add(message)
+    }
+    if (busy) return
+    if (!confirm('It is still working. Stop it now and continue with your message? What it was doing is kept in the conversation.')) return
+    const res = await onReply(message, true)
     if (res) {
-      setSent(message)
+      note(message, 'sent')
       setText('')
     }
   }
 
   return (
     <>
-      <div className="detail-body reading">
-        {/* One line on where it stands, in the session's own words. */}
-        <div className={`status-line ${i.state}`}>
-          <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
-          <Markdown text={i.detail || 'No status reported.'} className="inline" />
-        </div>
-
-        {i.ask && <AskCard key={i.sig} ask={i.ask} canAnswer={i.can.reply} note={i.replyNote} open={i.open} terminal={i.source === 'interactive'} busy={!!busy} onAnswer={answer} />}
-
-        {sent && (
-          <div className="card you">
-            <div className="card-label">You replied · just now</div>
-            <Markdown text={sent} />
-          </div>
-        )}
-
+      <div
+        className="detail-body reading"
+        ref={body}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        }}
+      >
         {entries === null && <p className="muted small">Loading the conversation...</p>}
-        {latest && asks.length > 0 && (
-          <div className="card decide">
-            <div className="card-label">Needs your decision</div>
-            {asks.map((a, n) => (
-              <Markdown key={n} text={a} />
-            ))}
-          </div>
-        )}
-        {/* A finished review: its findings, ready to post on the MR. */}
-        {i.state !== 'working' && i.state !== 'queued' && <Findings key={i.key} itemKey={i.key} sig={i.sig} approving={approving} />}
-        {latest && (
-          <div className="card latest">
-            <div className="card-label">Latest update · {ago(latest.at)}</div>
-            <Markdown text={latest.text} />
-          </div>
-        )}
-        {entries !== null && !latest && <p className="muted small">No messages recorded for this session yet.</p>}
 
-        {/* Without a transcript, at least show what was asked. */}
-        {!turns.length && i.intent && (
-          <div className="card asked">
-            <div className="card-label">You asked</div>
-            <Markdown text={i.intent} />
+        {/* Without a transcript, show what was asked and what the session last said. */}
+        {entries !== null && !turns.length && (
+          <div className="convo">
+            {i.intent && <TurnView turn={{ role: 'you', at: '', text: i.intent, tools: [] }} />}
+            {latest ? <TurnView turn={{ role: 'claude', at: latest.at, text: latest.text, tools: [] }} /> : <p className="muted small">No messages recorded for this session yet.</p>}
           </div>
         )}
 
+        {/* One chat, oldest at the top: yours on the right, Claude's on the left. */}
         {turns.length > 0 && (
           <div className="convo">
-            <div className="convo-head">
-              <span className="card-label">Conversation</span>
-              {hidden > 0 && !showAll && (
-                <button className="link" onClick={() => setShowAll(true)}>
-                  Show {turns.length - visibleTurns.length > 0 ? `${turns.length - visibleTurns.length} earlier` : 'more'}
-                </button>
-              )}
-              {showAll && (
-                <button className="link" onClick={() => setShowAll(false)}>
-                  Show only the last {SHOWN}
-                </button>
-              )}
-            </div>
-            {showAll && (convo?.earlier ?? 0) > 0 && <p className="muted small">{convo!.earlier} older turns are not shown.</p>}
+            {(hidden > 0 || showAll) && (
+              <div className="convo-head">
+                {turns.length > visibleTurns.length && (
+                  <button className="link" onClick={() => setShowAll(true)}>
+                    Show {turns.length - visibleTurns.length} earlier
+                  </button>
+                )}
+                {turns.length === visibleTurns.length && (convo?.earlier ?? 0) > 0 && <span className="muted small">{convo!.earlier} older turns are not shown.</span>}
+              </div>
+            )}
             {visibleTurns.map((t, n) => (
-              <Fragment key={`${firstShown + n}`}>
+              <Fragment key={(convo?.earlier ?? 0) + firstShown + n}>
+                {n === newestAt && t.role === 'claude' && (
+                  <div ref={anchor}>
+                    {asks.length > 0 && (
+                      <div className="card decide">
+                        <div className="card-label">Needs your decision</div>
+                        {asks.map((a, k) => (
+                          <Markdown key={k} text={a} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <TurnView turn={t} />
                 {workflowCards(firstShown + n)}
               </Fragment>
             ))}
-            {i.state === 'working' && <p className="muted small convo-working">● Working: {i.detail || 'busy'}</p>}
           </div>
         )}
+
+        {/* A finished review: its findings, ready to post on the MR. */}
+        {i.state !== 'working' && i.state !== 'queued' && <Findings key={i.key} itemKey={i.key} sig={i.sig} approving={approving} />}
+
+        {i.ask && <AskCard key={i.sig} ask={i.ask} canAnswer={i.can.reply} note={i.replyNote} open={i.open} terminal={i.source === 'interactive'} busy={!!busy} onAnswer={answer} />}
+
+        {/* Yours that Claude has not picked up yet. */}
+        {(queued.length > 0 || open.length > 0) && (
+          <div className="convo">
+            {queued.map((q, n) => (
+              <TurnView key={`q${n}`} turn={{ role: 'you', at: '', text: q, tools: [] }} note="Waiting: Claude picks it up at its next step" />
+            ))}
+            {open.map((x) => (
+              <TurnView
+                key={x.id}
+                turn={{ role: 'you', at: '', text: x.text, tools: [] }}
+                failed={x.state === 'failed'}
+                note={x.state === 'failed' ? `Not sent: ${x.error}` : x.state === 'sending' ? 'Sending...' : 'Sent'}
+                onEdit={
+                  x.state === 'failed'
+                    ? () => {
+                        setText((t) => (t.trim() ? `${t}\n${x.text}` : x.text))
+                        setSent((all) => all.filter((y) => y.id !== x.id))
+                        box.current?.focus()
+                      }
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Where it stands, in the session's own words. */}
+        <div className={`status-line ${i.state}`}>
+          <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
+          <Markdown text={i.detail || 'No status reported.'} className="inline" />
+        </div>
       </div>
       <div className="detail-reply">
         {i.can.reply || interrupting ? (
@@ -796,7 +886,7 @@ function SessionHistory({
             <textarea
               ref={box}
               rows={3}
-              placeholder={interrupting ? 'It is working. Write to stop it and continue with your message. Enter sends, Shift+Enter for a new line.' : 'Reply to this session. Enter sends, Shift+Enter for a new line.'}
+              placeholder={interrupting ? 'It is working. Write to stop it and continue with your message. Enter sends, Shift+Enter for a new line.' : adding ? 'It is working. Write to add a message without stopping it. Enter sends, Shift+Enter for a new line.' : 'Reply to this session. Enter sends, Shift+Enter for a new line.'}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
@@ -809,10 +899,15 @@ function SessionHistory({
               }}
             />
             <div className="row">
-              <button className="go" disabled={!!busy || !text.trim()} onClick={send}>
-                {busy === 'reply' ? 'Sending...' : interrupting ? 'Stop and send' : 'Send reply'}
+              <button className="go" disabled={!text.trim() || (interrupting && !!busy)} onClick={() => send()}>
+                {busy === 'reply' ? 'Sending...' : interrupting ? 'Stop and send' : adding ? 'Add message' : 'Send reply'}
               </button>
-              <span className="meta">{interrupting ? 'Stops what it is doing, then continues the same session with your message.' : 'Continues this session in the background with your message.'}</span>
+              {adding && (
+                <button className="ghost" disabled={!!busy || !text.trim()} onClick={() => send(true)}>
+                  Stop and send
+                </button>
+              )}
+              <span className="meta">{interrupting ? 'Stops what it is doing, then continues the same session with your message.' : adding ? 'It keeps working and picks your message up at its next step. You can send several.' : 'Continues this session in the background with your message.'}</span>
             </div>
           </>
         ) : (
@@ -821,6 +916,15 @@ function SessionHistory({
       </div>
     </>
   )
+}
+
+interface Sent {
+  id: number
+  text: string
+  state: 'sending' | 'sent' | 'failed'
+  error?: string
+  /** How many turns the conversation had when you sent it. */
+  after: number
 }
 
 interface HistoryEntry {
@@ -840,14 +944,22 @@ interface Conversation {
   turns: Turn[]
   earlier: number
   found: boolean
+  /** Sent while it works, not picked up yet. */
+  queued?: string[]
 }
 
 /** One turn: your message, or what Claude said with the actions it took folded away. */
-function TurnView({ turn: t }: { turn: Turn }) {
+function TurnView({ turn: t, note, failed, onEdit }: { turn: Turn; note?: string; failed?: boolean; onEdit?: () => void }) {
   return (
-    <div className={`turn ${t.role}`}>
+    <div className={`turn ${t.role} ${note ? 'pending' : ''} ${failed ? 'failed' : ''}`}>
       <div className="turn-label">
-        {t.role === 'you' ? 'You' : 'Claude'} · {t.at ? ago(t.at) : ''}
+        {t.role === 'you' ? 'You' : 'Claude'}
+        {(note || t.at) && ` · ${note ?? ago(t.at)}`}
+        {onEdit && (
+          <button className="link" onClick={onEdit}>
+            Edit
+          </button>
+        )}
       </div>
       {t.text && <Markdown text={t.text} />}
       {t.tools.length > 0 && (

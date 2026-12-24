@@ -473,14 +473,19 @@ aside .settings-link.warn { color: var(--warn); background: color-mix(in srgb, v
 .convo-head { display: flex; align-items: center; gap: 12px; }
 .convo-head .card-label { margin: 0; }
 .turn { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }
-.turn.you { align-self: flex-end; max-width: 80%; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 25%, var(--line)); }
-.turn.claude { align-self: stretch; }
+.turn { min-width: 0; overflow-wrap: anywhere; }
+.turn.you { align-self: flex-end; max-width: 68%; margin: 8px 0; border-radius: 16px 16px 4px 16px; background: color-mix(in srgb, var(--accent) 26%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.turn.you .turn-label { text-align: right; color: var(--accent); }
+.turn.you.pending { border-style: dashed; }
+.turn.you.failed { border-color: var(--bad); }
+.turn.you.failed .turn-label { color: var(--bad); }
+.turn.claude { align-self: flex-start; max-width: 88%; border-radius: 16px 16px 16px 4px; }
 .turn-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 .turn-tools { margin-top: 6px; font-size: 13.5px; color: var(--muted); }
 .turn-tools summary { cursor: pointer; user-select: none; }
 .turn-tools summary:hover { color: var(--text); }
 .turn-tools ul { margin: 6px 0 0; padding-left: 1.2em; font-family: var(--mono); font-feature-settings: normal; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
-.convo-working { margin: 0; color: var(--accent); }
+
 
 /* Theme toggle in the sidebar */
 .theme-toggle { display: flex; flex: none; gap: 2px; margin: 8px 12px 10px; padding: 3px; border-radius: 10px; background: var(--panel-2); }
@@ -639,3 +644,4 @@ button.project-name { display: flex; align-items: center; }
 .todo-summary .watch { margin: 0 0 8px; }
 .todo-summary .watch b { color: var(--warn); }
 .pill.mentioned { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }
+

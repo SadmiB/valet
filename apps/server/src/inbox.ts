@@ -13,6 +13,8 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { type Ask, askLine, askOf } from './asks.ts'
+import { canDeliver, deliver, NotSent } from './deliver.ts'
+import { selfReviewPrompt } from './prompts.ts'
 import { type PostStatus, postStatus } from './findings.ts'
 import { isReviewRun, reviewedMrs, type ReviewedMr } from './reviewRuns.ts'
 import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from './runs.ts'
@@ -226,8 +228,10 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
   }
 }
 
-// Replying restarts the session with your message, so it is only offered when nothing is in flight.
+// A loaded session takes a message as it is, also while it works. Without tmux, replying restarts
+// the session with your message, so it is only offered when nothing is in flight.
 function backgroundCan(row: AgentRow, job: Record<string, any>, state: InboxState): Pick<InboxItem, 'can' | 'replyNote'> {
+  if (canDeliver && row.id && row.pid && row.status !== 'waiting') return { can: { reply: true, stop: true, forReal: false } }
   const inFlight = Number(job.inFlight?.tasks ?? 0) + Number(job.inFlight?.queued ?? 0)
   const replyNote = !row.id
     ? 'No background id for this session.'
@@ -299,7 +303,9 @@ export interface HistoryEntry {
 export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[]; conversation?: ReturnType<typeof conversation>; workflows?: WorkflowRun[] }> {
   const { row } = await findItem(key)
   // The whole conversation (your messages, Claude's answers and tool calls) from the transcript.
-  const convo = row?.sessionId ? conversation(row.sessionId, 60) : undefined
+  const convo = row?.sessionId ? conversation(row.sessionId, 100) : undefined
+  // What was still waiting when a session closed is not waiting any more.
+  if (convo && !row?.pid) convo.queued = []
   // Live progress of the workflows it runs (review-mr, ship-ticket), phase by phase.
   const workflows = row?.sessionId ? workflowRuns(row.sessionId) : undefined
   if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [], conversation: convo, workflows }
@@ -329,8 +335,9 @@ function timeline(id: string, limit: number): { entries: HistoryEntry[] } {
 
 
 /**
- * Continues a session with your message. With interrupt, a working background session is
- * stopped first (its conversation is kept), the same way the stop-then-resume below works.
+ * Continues a session with your message. A loaded session gets it added to what it is doing;
+ * a closed one is started again. With interrupt, a working background session is stopped first
+ * (its conversation is kept), the same way the stop-then-resume below works.
  */
 export async function reply(key: string, message: string, interrupt = false): Promise<void> {
   const text = message.trim()
@@ -343,6 +350,16 @@ export async function reply(key: string, message: string, interrupt = false): Pr
     return invalidate()
   }
   if (!row?.id || !row.sessionId) throw new Error('This session cannot take a reply from here.')
+  // Claude waiting for an answer has no message box: that goes through stop and resume below.
+  if (canDeliver && row.pid && row.status !== 'waiting' && !interrupt) {
+    try {
+      await deliver(row.id, row.sessionId, text)
+      return invalidate()
+    } catch (err) {
+      // Only an idle session may be restarted instead: nothing is lost there.
+      if (!(err instanceof NotSent) || row.status === 'busy' || item.tasks) throw err
+    }
+  }
   const job = jobState(row.id)
   const cwd = [job.originCwd, job.cwd, row.cwd].find((d) => typeof d === 'string' && existsSync(d)) ?? homedir()
   // A background session that is still loaded would fork into a copy on resume. Stopping it
@@ -360,6 +377,13 @@ export async function reply(key: string, message: string, interrupt = false): Pr
   if (!/backgrounded/i.test(out)) throw new Error(`Claude did not take the reply: ${short(out, 300) || 'no output'}`)
 }
 
+
+/** Asks the session that opened this MR to run review-mr on it, in the same conversation. */
+export async function selfReview(key: string, mr: string): Promise<void> {
+  const { item } = await findItem(key)
+  if (!item.links.some((l) => l.href === mr)) throw new Error('This session did not open that MR.')
+  await reply(key, selfReviewPrompt(mr))
+}
 
 /**
  * Stops a background session and waits until its process has exited. `claude stop` returns,

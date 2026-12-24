@@ -5,7 +5,7 @@ import type { Host, Tracker } from './settings.ts'
 const run = promisify(execFile)
 
 export type PackageManager = 'brew' | 'dnf' | 'apt' | 'pacman' | 'none'
-export type ToolId = 'git' | 'claude' | 'glab' | 'gh' | 'jq'
+export type ToolId = 'git' | 'claude' | 'glab' | 'gh' | 'jq' | 'tmux'
 
 interface ToolDef {
   id: ToolId
@@ -51,6 +51,13 @@ export const TOOLS: ToolDef[] = [
     why: 'Builds JSON bodies when review-mr stages GitLab draft notes',
     versionArgs: ['--version'],
     install: { brew: ['brew', 'install', 'jq'], dnf: ['dnf', 'install', '-y', 'jq'], apt: ['apt-get', 'install', '-y', 'jq'], pacman: ['pacman', '-S', '--noconfirm', 'jq'] },
+  },
+  {
+    id: 'tmux',
+    name: 'tmux',
+    why: 'Sends messages to a session while it works, without stopping it',
+    versionArgs: ['-V'],
+    install: { brew: ['brew', 'install', 'tmux'], dnf: ['dnf', 'install', '-y', 'tmux'], apt: ['apt-get', 'install', '-y', 'tmux'], pacman: ['pacman', '-S', '--noconfirm', 'tmux'] },
   },
 ]
 
