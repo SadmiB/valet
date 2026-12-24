@@ -1,23 +1,28 @@
 :root {
+  /* Colours: the Radix scales, cyan with slate (as <Theme accentColor="cyan" radius="none">):
+     --accent is cyan 11, for text and lines (a step darker in light, to read on gray); --solid is cyan 9, for filled buttons and bars. */
   /* Dark (default). One job per color: accent = interactive and running,
      brand = the valet name only, ok/warn/bad = outcomes. */
-  --bg: #0f1115;
-  --side: #0b0d10;
-  --panel: #14171d;
-  --panel-2: #1b1f27;
-  --line: #242a34;
-  --text: #e4e7ec;
-  --muted: #939baa;
-  --accent: #7aa2ff;
+  --bg: #212225;
+  --side: #18191b;
+  --panel: #272a2d;
+  --panel-2: #2e3135;
+  --line: #3a3e44;
+  --text: #edeef0;
+  --muted: #b0b4ba;
+  --accent: #4ccce6;
   --on-accent: #0b1020;
-  --brand: #7aa2ff;
+  --brand: #4ccce6;
   --ok: #43c58a;
   --warn: #f0b44c;
   --bad: #f2706b;
-  /* The scales. Text: 12 meta, 13 secondary, 14 controls, 15 reading, 18 headings. Corners: 4, 8, 12.
+  /* Same in both themes. Dark text on it: Radix uses white, which is hard to read on this cyan. */
+  --solid: #00a2c7; --on-solid: #0b161a;
+  /* The scales. Text: 12 meta, 13 secondary, 14 controls, 15 reading, 18 headings. Corners: square; the three
+     steps stay, so rounding them again is one line (was 4, 8, 12, pills 999).
      Spacing: 2, 4, 6, 8, 12, 16, 24. Use these, not numbers of your own. */
   --t12: 12px; --t13: 13px; --t14: 14px; --t15: 15px; --t18: 18px;
-  --r-s: 4px; --r: 8px; --r-l: 12px;
+  --r-s: 0px; --r: 0px; --r-l: 0px; --r-full: 0px;
   color-scheme: dark;
   accent-color: var(--accent);
   /* Bundled with the app (see main.tsx), so nothing loads from outside. */
@@ -35,36 +40,36 @@
 /* Light: when the system is light and you did not pick dark, or when you picked light
    (the theme toggle sets data-theme on <html>; no attribute means "follow the system"). */
 :root[data-theme='light'] {
-  --bg: #ffffff;
-  --side: #f7f8fa;
-  --panel: #ffffff;
-  --panel-2: #f0f2f5;
-  --line: #e2e5ea;
-  --text: #151a24;
-  --muted: #5d6678;
-  --accent: #3557cc;
+  --bg: #f0f0f3;
+  --side: #e6e6ea;
+  --panel: #f9f9fb;
+  --panel-2: #d8d9e0;
+  --line: #cdced6;
+  --text: #1c2024;
+  --muted: #555962;
+  --accent: #0b677f;
   --on-accent: #ffffff;
-  --brand: #3557cc;
-  --ok: #147a4b;
-  --warn: #8a5800;
-  --bad: #b8332e;
+  --brand: #0b677f;
+  --ok: #0f6a40;
+  --warn: #7a4d00;
+  --bad: #a82c28;
   color-scheme: light;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme='dark']) {
-    --bg: #ffffff;
-    --side: #f7f8fa;
-    --panel: #ffffff;
-    --panel-2: #f0f2f5;
-    --line: #e2e5ea;
-    --text: #151a24;
-    --muted: #5d6678;
-    --accent: #3557cc;
+    --bg: #f0f0f3;
+    --side: #e6e6ea;
+    --panel: #f9f9fb;
+    --panel-2: #d8d9e0;
+    --line: #cdced6;
+    --text: #1c2024;
+    --muted: #555962;
+    --accent: #0b677f;
     --on-accent: #ffffff;
-    --brand: #3557cc;
-    --ok: #147a4b;
-    --warn: #8a5800;
-    --bad: #b8332e;
+    --brand: #0b677f;
+    --ok: #0f6a40;
+    --warn: #7a4d00;
+    --bad: #a82c28;
     color-scheme: light;
   }
 }
@@ -79,7 +84,7 @@ code, pre { font-family: var(--mono); font-feature-settings: normal; }
 aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 aside h1 { font-size: var(--t18); margin: 24px 24px 12px; color: var(--brand); letter-spacing: 0.01em; }
 aside h1 { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
-aside h1 .logo { width: 32px; height: 32px; border-radius: var(--r); }
+aside h1 .logo { width: 32px; height: 32px; border-radius: 8px; }
 
 .runs { flex: 1 1 0; min-height: 0; list-style: none; margin: 12px 0 0; padding: 0; overflow-y: auto; border-top: 1px solid var(--line); }
 .runs li { display: flex; gap: 12px; align-items: flex-start; padding: 12px 24px; cursor: pointer; border-left: 3px solid transparent; }
@@ -336,7 +341,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Solid actions */
-button.primary, button.merge, button.start-btn, .go { background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent); font-weight: 600; border-radius: var(--r); }
+button.primary, button.merge, button.start-btn, .go { background: var(--solid); border: 1px solid var(--solid); color: var(--on-solid); font-weight: 600; border-radius: var(--r); }
 button.approve { background: var(--ok); border: 1px solid var(--ok); color: var(--on-accent); font-weight: 600; border-radius: var(--r); padding: 6px 16px; }
 button.merge { padding: 6px 16px; }
 button.start-btn { padding: 8px 24px; font-size: var(--t15); }
@@ -383,7 +388,7 @@ aside .new .badge { margin-left: auto; }
 .wf-head .card-label { margin: 0; }
 .wf-toggle { color: var(--muted); }
 .wf-bar { height: 6px; border-radius: var(--r-s); background: var(--panel-2); overflow: hidden; margin: 12px 0; }
-.wf-bar span { display: block; height: 100%; background: var(--accent); border-radius: var(--r-s); transition: width 0.6s ease; }
+.wf-bar span { display: block; height: 100%; background: var(--solid); border-radius: var(--r-s); transition: width 0.6s ease; }
 .workflow.completed .wf-bar span { background: var(--ok); }
 .workflow.failed .wf-bar span, .workflow.stopped .wf-bar span { background: var(--bad); }
 .workflow.running .wf-bar span { background-image: linear-gradient(90deg, transparent 0, rgb(255 255 255 / 0.25) 50%, transparent 100%); background-size: 200% 100%; animation: wf-shine 1.6s linear infinite; }
@@ -521,7 +526,7 @@ ul.plain a { color: var(--accent); }
 .badge.failed { color: var(--bad); }
 .badge.stopped { color: var(--warn); }
 
-.pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: var(--t12); font-weight: 500; line-height: 18px; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: var(--r-full); background: var(--panel-2); color: var(--muted); font-size: var(--t12); font-weight: 500; line-height: 18px; }
 .pill.warn { color: var(--warn); }
 .pill.bad { color: var(--bad); }
 .pill.ok { color: var(--ok); }
@@ -550,7 +555,7 @@ ul.plain a { color: var(--accent); }
 .project-head:hover .rename, .project-head .rename:focus-visible { opacity: 1; }
 /* A domain: a bar and a larger title in its own colour */
 .project-group.colored { margin-top: 16px; }
-.project-group.colored .project-head { box-shadow: inset 4px 0 0 var(--g); border-radius: 2px; padding-left: 12px; }
+.project-group.colored .project-head { box-shadow: inset 4px 0 0 var(--g); padding-left: 12px; }
 .project-group.colored .project-name { font-size: var(--t18); font-weight: 700; letter-spacing: -0.01em; color: color-mix(in srgb, var(--g) 70%, var(--text)); }
 .domain-tag { color: color-mix(in srgb, var(--g) 75%, var(--text)); font-weight: 600; }
 .domain-tag::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--g); }
@@ -559,7 +564,7 @@ ul.plain a { color: var(--accent); }
 button.ghost, button.primary, button.approve, button.merge, button.start-btn, .go, .chip-link, .pick, .mr-chip { min-height: 32px; padding: 4px 12px; border-radius: var(--r); font-size: var(--t14); line-height: 1.4; }
 button.ghost, .chip-link { white-space: nowrap; }
 button.ghost.icon { min-width: 32px; padding: 0 8px; font-weight: 700; }
-button.primary.danger { background: var(--bad); border-color: var(--bad); }
+button.primary.danger { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
 button.ghost.danger, .actions button { border-color: var(--line); }
 
 .mr-chip { display: inline-flex; align-items: stretch; padding: 0; border: 1px solid var(--line); overflow: hidden; }
@@ -612,6 +617,7 @@ button.ghost.danger, .actions button { border-color: var(--line); }
 .status-line .md { font-size: var(--t13); }
 
 /* Fields use the control size */
+input:not([type]), input[type='password'], textarea { background: var(--panel); }
 input:not([type]), input[type='password'], textarea { font-size: var(--t14); }
 input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 .detail-reply textarea, .new-chat-box textarea { font-size: var(--t15); }
@@ -628,3 +634,6 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 .theme-toggle button { flex: 1; padding: 4px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--muted); font-size: var(--t13); font-weight: 500; white-space: nowrap; }
 .theme-toggle button:hover:not(.on) { color: var(--text); background: transparent; }
 .theme-toggle button.on { background: var(--bg); color: var(--text); font-weight: 600; }
+
+/* Labels in a list row: square ones need air between them. */
+.review-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
