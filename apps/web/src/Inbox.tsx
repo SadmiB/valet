@@ -8,7 +8,7 @@ import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
 import { type ReviewedMr, type ReviewsData } from './Reviews.tsx'
 import { type Ask, AskCard } from './Ask.tsx'
-import { Findings, PostPill } from './Findings.tsx'
+import { Findings, PostPill, type Review, useFindings } from './Findings.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
 
@@ -699,6 +699,8 @@ function SessionHistory({
     if (replyTick) box.current?.focus()
   }, [replyTick])
 
+  const { reviews, setReviews, error: reviewsError } = useFindings(i.key, i.state === 'working' || i.state === 'queued' ? 'working' : i.sig)
+
   const turns = convo?.turns ?? []
   const lastClaude = [...turns].reverse().find((t) => t.role === 'claude' && t.text)
   // The session's own end-of-turn message, else the last thing Claude wrote.
@@ -711,17 +713,25 @@ function SessionHistory({
   if (start.current === null && convo) start.current = Math.max(0, total - SHOWN)
   const visibleTurns = showAll ? turns : turns.slice(Math.max(0, (start.current ?? 0) - (convo?.earlier ?? 0)))
   const hidden = total - visibleTurns.length
-  // A workflow is part of the conversation: its card follows the turn that started it, i.e. it
-  // comes before your first message sent after the start. Older ones fold away with their turns,
+  // Where something that happened at `ms` belongs: after the last turn that began before it.
+  const placeOf = (ms: number) => turns.filter((t) => Date.parse(t.from) <= ms).length - 1
+  // A workflow is part of the conversation: its card follows the turn that started it. Older ones fold away with their turns,
   // but one that is still running always shows.
   const firstShown = turns.length - visibleTurns.length
   const runsAfter = new Map<number, WorkflowRun[]>()
   for (const r of [...runs].sort((a, b) => a.startedAt - b.startedAt)) {
-    const next = turns.findIndex((t) => t.role === 'you' && Date.parse(t.at) > r.startedAt)
-    let at = (next === -1 ? turns.length : next) - 1
+    let at = placeOf(r.startedAt)
     if (at < firstShown && (r.status === 'running' || showAll)) at = firstShown
     if (at >= firstShown) runsAfter.set(at, [...(runsAfter.get(at) ?? []), r])
   }
+  // A finished review belongs where it finished, so newer messages come below it. One that is
+  // older than what is shown stays at the top, so its findings can still be posted.
+  const reviewsAfter = new Map<number, Review[]>()
+  for (const r of [...reviews].sort((a, b) => a.end - b.end)) {
+    const at = Math.max(firstShown - 1, placeOf(r.end))
+    reviewsAfter.set(at, [...(reviewsAfter.get(at) ?? []), r])
+  }
+  const reviewCards = (at: number) => reviewsAfter.has(at) && <Findings itemKey={i.key} reviews={reviews} show={reviewsAfter.get(at)!} onReviews={setReviews} approving={approving} />
   const workflowCards = (at: number) => runsAfter.get(at)?.map((r) => <WorkflowProgress key={r.runId} run={r} open={r.status === 'running'} />)
   // While it works, a reply has to interrupt it: stop, then continue with your message.
   const interrupting = !i.can.reply && i.can.stop && i.state === 'working' && i.source === 'background'
@@ -738,23 +748,15 @@ function SessionHistory({
     return !queued.some((q) => squeeze(q) === mine) && !later.some((t) => t.role === 'you' && squeeze(t.text) === mine)
   })
 
-  // Opens at the newest: the decision or the start of Claude's last answer, or the end if that is short.
-  // After that it follows new messages, unless you scrolled up to read.
+  // Opens at the newest, at the bottom, and follows what is added, unless you scrolled up to read.
   const body = useRef<HTMLDivElement>(null)
-  const anchor = useRef<HTMLDivElement>(null)
-  const opened = useRef(false)
   const follow = useRef(true)
   const lastText = turns.at(-1)?.text
-  const newestAt = visibleTurns.length - 1
   useEffect(() => {
     const el = body.current
     if (!el || !convo) return
-    if (!opened.current) {
-      opened.current = true
-      if (anchor.current && !i.ask) el.scrollTop += anchor.current.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
-      else el.scrollTop = el.scrollHeight
-    } else if (follow.current) el.scrollTop = el.scrollHeight
-  }, [convo, total, lastText, sent, i.ask])
+    if (follow.current) el.scrollTop = el.scrollHeight
+  }, [convo, total, lastText, sent, i.ask, reviews.length, runs.length])
 
   async function answer(message: string) {
     if (!busy && (await onReply(message))) note(message, 'sent')
@@ -809,8 +811,8 @@ function SessionHistory({
         {/* Without a transcript, show what was asked and what the session last said. */}
         {entries !== null && !turns.length && (
           <div className="convo">
-            {i.intent && <TurnView turn={{ role: 'you', at: '', text: i.intent, tools: [] }} />}
-            {latest ? <TurnView turn={{ role: 'claude', at: latest.at, text: latest.text, tools: [] }} /> : <p className="muted small">No messages recorded for this session yet.</p>}
+            {i.intent && <TurnView turn={{ role: 'you', from: '', at: '', text: i.intent, tools: [] }} />}
+            {latest ? <TurnView turn={{ role: 'claude', from: latest.at, at: latest.at, text: latest.text, tools: [] }} /> : <p className="muted small">No messages recorded for this session yet.</p>}
           </div>
         )}
 
@@ -827,29 +829,30 @@ function SessionHistory({
                 {turns.length === visibleTurns.length && (convo?.earlier ?? 0) > 0 && <span className="muted small">{convo!.earlier} older turns are not shown.</span>}
               </div>
             )}
+            {reviewCards(firstShown - 1)}
             {visibleTurns.map((t, n) => (
               <Fragment key={(convo?.earlier ?? 0) + firstShown + n}>
-                {n === newestAt && t.role === 'claude' && (
-                  <div ref={anchor}>
-                    {asks.length > 0 && (
-                      <div className="card decide">
-                        <div className="card-label">Needs your decision</div>
-                        {asks.map((a, k) => (
-                          <Markdown key={k} text={a} />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
                 <TurnView turn={t} />
                 {workflowCards(firstShown + n)}
+                {reviewCards(firstShown + n)}
               </Fragment>
             ))}
           </div>
         )}
 
-        {/* A finished review: its findings, ready to post on the MR. */}
-        {i.state !== 'working' && i.state !== 'queued' && <Findings key={i.key} itemKey={i.key} sig={i.sig} approving={approving} />}
+        {reviewsError && <div className="error small">{reviewsError}</div>}
+        {/* Without a transcript there is no place for them in the chat, so they go here. */}
+        {entries !== null && i.state !== 'working' && i.state !== 'queued' && <Findings itemKey={i.key} reviews={reviews} show={turns.length ? [] : reviews} rest onReviews={setReviews} approving={approving} />}
+
+        {/* What Claude's last answer asks of you, right under it. */}
+        {turns.at(-1)?.role === 'claude' && asks.length > 0 && !i.ask && (
+          <div className="card decide">
+            <div className="card-label">Needs your decision</div>
+            {asks.map((a, k) => (
+              <Markdown key={k} text={a} />
+            ))}
+          </div>
+        )}
 
         {i.ask && <AskCard key={i.sig} ask={i.ask} canAnswer={i.can.reply} note={i.replyNote} open={i.open} terminal={i.source === 'interactive'} busy={!!busy} onAnswer={answer} />}
 
@@ -857,12 +860,12 @@ function SessionHistory({
         {(queued.length > 0 || open.length > 0) && (
           <div className="convo">
             {queued.map((q, n) => (
-              <TurnView key={`q${n}`} turn={{ role: 'you', at: '', text: q, tools: [] }} note="Waiting: Claude picks it up at its next step" />
+              <TurnView key={`q${n}`} turn={{ role: 'you', from: '', at: '', text: q, tools: [] }} note="Waiting: Claude picks it up at its next step" />
             ))}
             {open.map((x) => (
               <TurnView
                 key={x.id}
-                turn={{ role: 'you', at: '', text: x.text, tools: [] }}
+                turn={{ role: 'you', from: '', at: '', text: x.text, tools: [] }}
                 failed={x.state === 'failed'}
                 note={x.state === 'failed' ? `Not sent: ${x.error}` : x.state === 'sending' ? 'Sending...' : 'Sent'}
                 onEdit={
@@ -940,6 +943,8 @@ interface HistoryEntry {
 
 interface Turn {
   role: 'you' | 'claude'
+  /** When it began; `at` is its last message. */
+  from: string
   at: string
   text: string
   tools: { name: string; summary: string }[]

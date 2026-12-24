@@ -39,6 +39,8 @@ export interface PostStatus {
 }
 
 export interface Review {
+  /** When it had its result (ms): its place in the conversation. */
+  end: number
   mr: string
   url: string
   verdict?: Verdict
@@ -57,6 +59,8 @@ export interface Review {
 interface Raw {
   /** When the review started (ms): older comments cannot come from it. */
   at: number
+  /** When it had its result (ms): its place in the conversation. */
+  end: number
   mr: string
   url: string
   sha: string | null
@@ -113,6 +117,7 @@ function fromWorkflows(session: string): Raw[] {
     const runId = f.replace(/\.json$/, '')
     out.push({
       at: Number(saved.startTime) || 0,
+      end: (Number(saved.startTime) || 0) + (Number(saved.durationMs) || 0),
       mr: mrRef(String(r.mr)),
       url: String(r.mr),
       sha: reviewedSha(session, runId),
@@ -141,12 +146,14 @@ const COMMENT = /^[\s>*`-]*COMMENT[*`]*\s+(\S+?!\d+)\s+`?([^\s`]+?)(?::(\d+))?`?
 function fromChecks(sessionId: string, input: RunInput | undefined, since: number): Raw[] {
   if (!input?.mrs?.length || input.kind !== 'check') return []
   // The last answer that has any: asking the session to look again replaces the list.
-  const said = conversation(sessionId, 1000).turns.filter((t) => t.role === 'claude').map((t) => t.text)
-  const text = said.reverse().find((t) => new RegExp(COMMENT.source, 'im').test(t)) ?? ''
+  const said = conversation(sessionId, 1000).turns.filter((t) => t.role === 'claude')
+  const answer = said.reverse().find((t) => new RegExp(COMMENT.source, 'im').test(t.text))
+  const text = answer?.text ?? ''
   const all = [...text.matchAll(COMMENT)]
   return input.mrs
     .map(({ ref, sha }): Raw => ({
       at: since,
+      end: Date.parse(answer?.at ?? '') || since,
       mr: ref,
       url: `https://gitlab.com/${ref.replace('!', '/-/merge_requests/')}`,
       sha,

@@ -19,7 +19,9 @@ interface Finding {
   posted?: { url: string; at: string; similar?: boolean }
 }
 
-interface Review {
+export interface Review {
+  /** When it had its result (ms): its place in the conversation. */
+  end: number
   mr: string
   url: string
   verdict?: string
@@ -54,7 +56,8 @@ interface Approving {
   onData: (d: ReviewsData) => void
 }
 
-export function Findings({ itemKey, sig, approving }: { itemKey: string; sig: string; approving: Approving }) {
+/** The finished reviews of a session, newest first. The chat puts each where it finished. */
+export function useFindings(itemKey: string, sig: string) {
   const [reviews, setReviews] = useState<Review[]>([])
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -67,11 +70,16 @@ export function Findings({ itemKey, sig, approving }: { itemKey: string; sig: st
       stop = true
     }
   }, [itemKey, sig])
+  return { reviews, setReviews, error }
+}
+
+/** The cards of `show`, and with `rest` the approve buttons of MRs that have no card. */
+export function Findings({ itemKey, reviews, show, rest: withRest, onReviews, approving }: { itemKey: string; reviews: Review[]; show: Review[]; rest?: boolean; onReviews: (r: Review[]) => void; approving: Approving }) {
   const { mrs, data, onData } = approving
   const row = (seen: ReviewedMr, unposted: number, inCard: boolean) =>
     data?.fetchedAt ? <ApproveRow key={seen.ref} seen={seen} mr={data.items.find((m) => m.ref === seen.ref)} me={data.me ?? ''} unposted={unposted} onData={onData} inCard={inCard} /> : null
   // MRs without a findings card (e.g. an approval check that found nothing) still get their button.
-  const rest = mrs.filter((m) => !reviews.some((r) => r.mr === m.ref))
+  const rest = !withRest ? [] : mrs.filter((m) => !reviews.some((r) => r.mr === m.ref))
   // Reviewed twice in one session: only the newest card has the button.
   const approveIn = (r: Review, n: number) => {
     const seen = mrs.find((m) => m.ref === r.mr)
@@ -79,10 +87,9 @@ export function Findings({ itemKey, sig, approving }: { itemKey: string; sig: st
   }
   return (
     <>
-      {error && <div className="error small">{error}</div>}
       {rest.length > 0 && data?.fetchedAt && <div className="card approve-list">{rest.map((m) => row(m, 0, false))}</div>}
-      {reviews.map((r, n) => (
-        <ReviewCard key={r.findings[0]?.id ?? `${r.mr}${n}`} review={r} itemKey={itemKey} onReviews={setReviews} approve={approveIn(r, n)} />
+      {show.map((r) => (
+        <ReviewCard key={r.findings[0]?.id ?? `${r.mr}${r.end}`} review={r} itemKey={itemKey} onReviews={onReviews} approve={approveIn(r, reviews.indexOf(r))} />
       ))}
     </>
   )

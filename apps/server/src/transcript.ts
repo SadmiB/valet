@@ -16,6 +16,8 @@ export interface ToolCall {
 
 export interface Turn {
   role: 'you' | 'claude'
+  /** When it began; `at` is its last message. */
+  from: string
   at: string
   text: string
   tools: ToolCall[]
@@ -75,6 +77,9 @@ function parse(file: string): { turns: Turn[]; queued: string[] } {
   const turns: Turn[] = []
   // Messages sent while Claude was working that it has not picked up yet, oldest first.
   let waiting: string[] = []
+  // A workflow (e.g. a review) reported back: what Claude says next is a new turn, so the
+  // review has its place between what came before and after it.
+  let reported = false
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue
     let o: any
@@ -94,18 +99,21 @@ function parse(file: string): { turns: Turn[]; queued: string[] } {
     if (o.isSidechain || o.isMeta) continue
     const content = o.message?.content
     const at = String(o.timestamp ?? '')
+    const origin = o.origin ?? o.attachment?.origin
+    if (origin?.kind === 'task-notification' && /<summary>[^<]*workflow/i.test(JSON.stringify(content ?? o.attachment?.prompt ?? ''))) reported = true
     // A message Claude picked up in the middle of a turn is stored as an attachment.
     if (o.type === 'attachment') {
       const text = o.attachment?.type === 'queued_command' && o.attachment.origin?.kind === 'human' ? textIn(o.attachment.prompt) : ''
-      if (text) turns.push({ role: 'you', at, text, tools: [] })
+      if (text) turns.push({ role: 'you', from: at, at, text, tools: [] })
     } else if (o.type === 'user' && o.origin?.kind === 'human') {
       const text = textIn(content)
-      if (text) turns.push({ role: 'you', at, text, tools: [] })
+      if (text) turns.push({ role: 'you', from: at, at, text, tools: [] })
     } else if (o.type === 'assistant' && Array.isArray(content)) {
       let last = turns.at(-1)
       // Consecutive assistant messages, with only tool results between them, are one turn.
-      if (!last || last.role !== 'claude') {
-        last = { role: 'claude', at, text: '', tools: [] }
+      if (!last || last.role !== 'claude' || reported) {
+        reported = false
+        last = { role: 'claude', from: at, at, text: '', tools: [] }
         turns.push(last)
       }
       for (const c of content) {
