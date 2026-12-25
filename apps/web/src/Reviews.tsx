@@ -322,7 +322,7 @@ function AutoSettings({ auto, onData, onClose }: { auto: ReviewsData['auto']; on
           <h3>Auto review</h3>
         </div>
         <p className="muted small">
-          {auto.enabled ? `On since ${ago(auto.since)}. ${auto.today} of ${auto.perDay} reviews used today.` : 'Valet reviews new MRs by itself, so the verdict is there when you open them.'}
+          {auto.enabled ? `On since ${ago(auto.since)}. ${auto.today} of ${auto.perDay} reviews used today.` : 'Valet reviews new MRs and re-checks your threads by itself, so the verdict is there when you open them.'}
         </p>
         <div className="row inbox-actions">
           <button className={auto.enabled ? 'ghost danger' : 'primary'} disabled={busy} onClick={() => change({ enabled: !auto.enabled })}>
@@ -341,9 +341,10 @@ function AutoSettings({ auto, onData, onClose }: { auto: ReviewsData['auto']; on
       </div>
       <div className="detail-body">
         <ul className="plain">
-          <li>Picks up MRs that newly ask for your review, and drafts once they are ready. MRs already waiting when you turn it on are left alone: use Review all for those.</li>
-          <li>Each MR gets one full review with the expert panel. Later pushes mark the verdict as older; they do not start another review.</li>
-          <li>It looks for new MRs every few minutes while valet runs, and at most 3 reviews run at once.</li>
+          <li>New MRs: each one that newly asks for your review gets one full review with the expert panel. Drafts count once they are ready.</li>
+          <li>Re-reviews: when the author pushes or replies in your threads, it checks whether your threads were addressed. It waits until nothing new came in for 10 minutes, then checks once.</li>
+          <li>What is already waiting when you turn it on is left alone: use Review all for that.</li>
+          <li>It looks every few minutes while valet runs, and at most 3 reviews run at once.</li>
           <li>Read-only: it posts, approves and merges nothing on GitLab.</li>
           <li>Turning it off stops new pickups. Reviews already started or queued go on.</li>
         </ul>

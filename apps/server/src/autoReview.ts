@@ -1,6 +1,7 @@
-// Auto review: when it is on, valet reviews each MR that newly asks for your review, by itself.
-// It is off until you turn it on, leaves the MRs that were already waiting alone, reviews an MR
-// once, stops at a daily limit, and is as read-only as any review started by hand.
+// Auto review: when it is on, valet reviews each MR that newly asks for your review, by itself, and
+// checks your threads again when the author pushed or replied. It is off until you turn it on,
+// leaves what was already waiting alone, looks at the same news once, stops at a daily limit, and
+// is as read-only as any review started by hand.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { REPO_ROOT } from './settings.ts'
@@ -10,12 +11,14 @@ import { refresh } from './reviews.ts'
 const FILE = path.join(REPO_ROOT, 'data/auto-review.json')
 const CHECK_MS = Number(process.env.VALET_REVIEWS_REFRESH_MS ?? 3 * 60_000)
 const MAX_PER_DAY = 50
+// Authors push and reply several times in a row: wait until it is quiet, then check once.
+const QUIET_MS = 10 * 60_000
 
 interface Store {
   enabled: boolean
   perDay: number
   since: string | null
-  /** MRs it must not pick up: waiting before it was turned on, or already handled. */
+  /** What it must not pick up (see markOf): waiting before it was turned on, or already handled. */
   seen: string[]
   /** What it started, newest last. */
   started: { key: string; at: string }[]
@@ -50,13 +53,34 @@ function save(s: Store) {
 const day = (at: string | number) => new Date(at).toDateString()
 const today = (s: Store) => s.started.filter((x) => day(x.at) === day(Date.now())).length
 
-/** Ready for a first review by you, and not known yet. A draft counts as new once it is ready. */
-const fresh = (s: Store) => reviewsView().items.filter((m) => m.status === 'pending' && !s.seen.includes(m.key))
+type Mr = ReturnType<typeof reviewsView>['items'][number]
+
+/** When something last happened that you have not answered: a push or a reply in one of your threads. */
+function newsAt(m: Mr, me: string | null): string {
+  const replies = m.threads.filter((t) => t.mine && !t.resolved && t.lastAuthor !== me).map((t) => t.lastAt)
+  return [...replies, ...(!m.myLastAt || m.lastPushAt > m.myLastAt ? [m.lastPushAt] : [])].sort().at(-1) ?? ''
+}
+
+/** A first review happens once per MR, a check of your threads once per push or reply. */
+const markOf = (m: Mr, me: string | null) => (m.status === 'pending' ? m.key : `${m.key}@${newsAt(m, me)}`)
+
+/** Whether valet's last look at this MR already covers it. */
+function covered(m: Mr, me: string | null): boolean {
+  if (!m.valet) return false
+  if (m.status === 'pending' || m.valet.status === 'running' || m.valet.status === 'queued') return true
+  return newsAt(m, me) <= m.valet.startedAt
+}
+
+/** Waiting for you and not handled yet: a first review, or a re-review. A draft counts once it is ready. */
+function fresh(s: Store): Mr[] {
+  const { items, me } = reviewsView()
+  return items.filter((m) => (m.status === 'pending' || (m.status === 'rereview' && !m.draft && Date.now() - (Date.parse(newsAt(m, me)) || 0) > QUIET_MS)) && !s.seen.includes(markOf(m, me)))
+}
 
 export function autoStatus(): AutoStatus {
   const s = load()
   const count = today(s)
-  const held = s.enabled && count >= s.perDay ? fresh(s).filter((m) => !m.valet).length : 0
+  const held = s.enabled && count >= s.perDay ? fresh(s).filter((m) => !covered(m, reviewsView().me)).length : 0
   return { enabled: s.enabled, perDay: s.perDay, since: s.since, today: count, held, error: s.enabled ? error : null }
 }
 
@@ -70,7 +94,7 @@ export async function setAuto(change: { enabled?: boolean; perDay?: number }): P
     if (now.error || !now.fetchedAt) throw new Error(`Not turned on, because the MR list could not be read. ${now.error ?? ''}`.trim())
     error = null
     const s = load()
-    save({ ...s, enabled: true, perDay: perDay ?? s.perDay, since: new Date().toISOString(), seen: now.items.filter((m) => m.status === 'pending').map((m) => m.key) })
+    save({ ...s, enabled: true, perDay: perDay ?? s.perDay, since: new Date().toISOString(), seen: now.items.filter((m) => m.needsYou).map((m) => markOf(m, now.me)) })
     return
   }
   const s = load()
@@ -88,17 +112,19 @@ async function check(): Promise<void> {
     // Read again: it may have been turned off during the refresh.
     const s = load()
     if (!s.enabled) return
+    const { me } = reviewsView()
     for (const m of fresh(s)) {
-      // You (or a bulk start) already had valet look at it.
-      const covered = !!m.valet
-      if (!covered && today(s) >= s.perDay) continue
+      // You (or a bulk start) already had valet look at it. A run in progress is looked at again later.
+      const done = covered(m, me)
+      if (done && m.status !== 'pending') continue
+      if (!done && today(s) >= s.perDay) continue
       // Remember it before starting, so a failure can never start the same review over and over.
-      s.seen.push(m.key)
-      if (!covered) s.started = [...s.started, { key: m.key, at: new Date().toISOString() }].slice(-200)
+      s.seen = [...s.seen, markOf(m, me)].slice(-1000)
+      if (!done) s.started = [...s.started, { key: m.key, at: new Date().toISOString() }].slice(-200)
       save(s)
-      if (covered) continue
+      if (done) continue
       try {
-        startReviews([m.key], 'review', { queue: true, auto: true })
+        startReviews([m.key], m.status === 'pending' ? 'review' : 'auto', { queue: true, auto: true })
         error = null
       } catch (err) {
         error = `Could not review ${m.ref}: ${(err as Error).message}`
