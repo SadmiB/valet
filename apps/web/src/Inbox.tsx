@@ -8,6 +8,7 @@ import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
 import { type ReviewedMr, type ReviewsData } from './Reviews.tsx'
 import { type Ask, AskCard } from './Ask.tsx'
+import { ChoiceButtons, type Choices } from './Choices.tsx'
 import { MrIcons, type MrState } from './MrIcons.tsx'
 import { Findings, PostPill, type Review, useFindings } from './Findings.tsx'
 
@@ -684,7 +685,7 @@ function Detail({
   return (
     <div className="detail">
       {bar}
-      <SessionHistory key={i.key} item={i} approving={{ mrs: i.mrs ?? [], data: reviews, onData: onReviews }} replyTick={replyTick} busy={busy} onReply={(message, interrupt) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt })} onSend={async (message) => onData(await api<InboxData>('/api/inbox/reply', { method: 'POST', body: JSON.stringify({ key: i.key, message }) }))} />
+      <SessionHistory key={i.key} item={i} approving={{ mrs: i.mrs ?? [], data: reviews, onData: onReviews }} replyTick={replyTick} busy={busy} onReply={(message, interrupt, asked) => act('reply', '/api/inbox/reply', { key: i.key, message, interrupt, asked })} onSend={async (message) => onData(await api<InboxData>('/api/inbox/reply', { method: 'POST', body: JSON.stringify({ key: i.key, message }) }))} />
     </div>
   )
 }
@@ -701,13 +702,14 @@ function SessionHistory({
   approving: { mrs: ReviewedMr[]; data: ReviewsData | null; onData: (d: ReviewsData) => void }
   replyTick: number
   busy: string
-  onReply: (message: string, interrupt?: boolean) => Promise<any>
+  onReply: (message: string, interrupt?: boolean, asked?: string) => Promise<any>
   /** Adds a message without blocking the rest of the pane; throws when it was not sent. */
   onSend: (message: string) => Promise<void>
 }) {
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null)
   const [convo, setConvo] = useState<Conversation | null>(null)
   const [runs, setRuns] = useState<WorkflowRun[]>([])
+  const [choices, setChoices] = useState<Choices | undefined>()
   const [text, setText] = useState('')
   const [sent, setSent] = useState<Sent[]>([])
   const [tick, setTick] = useState(0)
@@ -722,21 +724,22 @@ function SessionHistory({
   useEffect(() => {
     let stop = false
     const load = () =>
-      api<{ entries: HistoryEntry[]; conversation?: Conversation; workflows?: WorkflowRun[] }>(`/api/inbox/history?key=${encodeURIComponent(i.key)}`)
+      api<{ entries: HistoryEntry[]; conversation?: Conversation; workflows?: WorkflowRun[]; choices?: Choices }>(`/api/inbox/history?key=${encodeURIComponent(i.key)}`)
         .then((h) => {
           if (stop) return
           setEntries(h.entries)
           setConvo(h.conversation ?? null)
           setRuns(h.workflows ?? [])
+          setChoices(h.choices)
         })
         .catch(() => !stop && setEntries([]))
     load()
-    const timer = wfRunning ? setInterval(load, 4_000) : i.state === 'working' ? setInterval(load, 10_000) : undefined
+    const timer = choices?.pending ? setInterval(load, 2_000) : wfRunning ? setInterval(load, 4_000) : i.state === 'working' ? setInterval(load, 10_000) : undefined
     return () => {
       stop = true
       clearInterval(timer)
     }
-  }, [i.key, i.sig, i.state, wfRunning, tick])
+  }, [i.key, i.sig, i.state, wfRunning, choices?.pending, tick])
   // A new session in the pane starts without the previous one's runs.
   useEffect(() => setRuns([]), [i.key])
   useEffect(() => {
@@ -800,10 +803,10 @@ function SessionHistory({
     const el = body.current
     if (!el || !convo) return
     if (follow.current) el.scrollTop = el.scrollHeight
-  }, [convo, total, lastText, sent, i.ask, reviews.length, runs.length])
+  }, [convo, total, lastText, sent, i.ask, reviews.length, runs.length, choices])
 
-  async function answer(message: string) {
-    if (!busy && (await onReply(message))) note(message, 'sent')
+  async function answer(message: string, asked?: string) {
+    if (!busy && (await onReply(message, false, asked))) note(message, 'sent')
   }
 
   function note(message: string, state: Sent['state']): number {
@@ -839,6 +842,11 @@ function SessionHistory({
       setText('')
     }
   }
+
+  // Gone as soon as you answered, or while it works on something newer.
+  const buttons = choices && i.can.reply && i.state !== 'working' && !queued.length && !open.length && (
+    <ChoiceButtons key={`${choices.id}${choices.questions.length}`} choices={choices} busy={!!busy} onAnswer={(m) => answer(m, choices.id)} />
+  )
 
   return (
     <>
@@ -895,10 +903,12 @@ function SessionHistory({
             {asks.map((a, k) => (
               <Markdown key={k} text={a} />
             ))}
+            {buttons}
           </div>
         )}
+        {turns.at(-1)?.role === 'claude' && !asks.length && !i.ask && buttons && <div className="card decide">{buttons}</div>}
 
-        {i.ask && <AskCard key={i.sig} ask={i.ask} canAnswer={i.can.reply} note={i.replyNote} open={i.open} terminal={i.source === 'interactive'} busy={!!busy} onAnswer={answer} />}
+        {i.ask && <AskCard key={i.sig} ask={i.ask} canAnswer={i.can.reply} note={i.replyNote} open={i.open} terminal={i.source === 'interactive'} busy={!!busy} onAnswer={answer}>{i.ask.kind === 'decision' && buttons}</AskCard>}
 
         {/* Yours that Claude has not picked up yet. */}
         {(queued.length > 0 || open.length > 0) && (

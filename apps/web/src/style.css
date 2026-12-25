@@ -671,3 +671,17 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 
 /* "Copied", next to the mouse after selecting text. */
 .copied { position: fixed; z-index: 60; padding: 4px 8px; background: var(--text); color: var(--bg); font-size: var(--t12); font-weight: 600; pointer-events: none; }
+
+/* Answer buttons under a question (Choices.tsx). */
+.choices { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 12px; }
+.choice-q { display: flex; flex-direction: column; gap: 6px; }
+.choice-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.choice { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); color: var(--text); font-size: var(--t14); font-weight: 500; text-align: left; }
+.choice:hover:not(:disabled) { border-color: var(--accent); }
+.choice.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.choice.yes { background: var(--solid); border-color: var(--solid); color: var(--on-solid); font-weight: 600; }
+.choice:disabled { opacity: 0.6; cursor: default; }
+.choice-parts { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.choice-parts label { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; margin: 0; width: auto; font-size: var(--t14); color: var(--text); cursor: pointer; }
+.choice-parts input { width: auto; margin: 0; }
+.choices .meta { font-size: var(--t12); color: var(--muted); font-weight: 400; }

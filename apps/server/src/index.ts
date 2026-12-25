@@ -111,8 +111,8 @@ app.post('/api/inbox/findings/post', async (c) => {
 // Actions on a session. Each one is something you clicked: valet never acts on a session by itself.
 app.post('/api/inbox/reply', async (c) => {
   try {
-    const { key, message, interrupt } = (await c.req.json()) as { key?: string; message?: string; interrupt?: boolean }
-    await reply(key ?? '', message ?? '', interrupt === true)
+    const { key, message, interrupt, asked } = (await c.req.json()) as { key?: string; message?: string; interrupt?: boolean; asked?: string }
+    await reply(key ?? '', message ?? '', interrupt === true, asked)
     return c.json(await listInbox())
   } catch (err) {
     return fail(c, err)

@@ -14,6 +14,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { type Ask, askLine, askOf } from './asks.ts'
 import { approvalsOf, forgetApprovals, type MrState } from './approvals.ts'
+import { answerId, type Choices, choicesOf } from './choices.ts'
 import { canDeliver, deliver, NotSent } from './deliver.ts'
 import { draftMrPrompt, feedbackPrompt, type RunInput, selfReviewPrompt } from './prompts.ts'
 import { type PostStatus, postStatus } from './findings.ts'
@@ -304,16 +305,17 @@ export interface HistoryEntry {
  * What a background session has said, oldest first: the messages it wrote at the end of each
  * turn (from its timeline), so the detail pane reads like the conversation without opening it.
  */
-export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[]; conversation?: ReturnType<typeof conversation>; workflows?: WorkflowRun[] }> {
-  const { row } = await findItem(key)
+export async function history(key: string, limit = 25): Promise<{ entries: HistoryEntry[]; conversation?: ReturnType<typeof conversation>; workflows?: WorkflowRun[]; choices?: Choices }> {
+  const { item, row } = await findItem(key)
   // The whole conversation (your messages, Claude's answers and tool calls) from the transcript.
   const convo = row?.sessionId ? conversation(row.sessionId, 100) : undefined
   // What was still waiting when a session closed is not waiting any more.
   if (convo && !row?.pid) convo.queued = []
   // Live progress of the workflows it runs (review-mr, ship-ticket), phase by phase.
   const workflows = row?.sessionId ? workflowRuns(row.sessionId) : undefined
-  if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [], conversation: convo, workflows }
-  return { ...timeline(row.id, limit), conversation: convo, workflows }
+  const choices = row?.sessionId && item.can.reply && !LIVE.has(item.state) ? choicesOf(row.sessionId) : undefined
+  if (!row?.id || !/^[\w-]+$/.test(row.id)) return { entries: [], conversation: convo, workflows, choices }
+  return { ...timeline(row.id, limit), conversation: convo, workflows, choices }
 }
 
 function timeline(id: string, limit: number): { entries: HistoryEntry[] } {
@@ -341,14 +343,16 @@ function timeline(id: string, limit: number): { entries: HistoryEntry[] } {
 /**
  * Continues a session with your message. A loaded session gets it added to what it is doing;
  * a closed one is started again. With interrupt, a working background session is stopped first
- * (its conversation is kept), the same way the stop-then-resume below works.
+ * (its conversation is kept), the same way the stop-then-resume below works. `asked` is the
+ * answer a button belongs to: a "yes" must never land on a question that came after it.
  */
-export async function reply(key: string, message: string, interrupt = false): Promise<void> {
+export async function reply(key: string, message: string, interrupt = false, asked?: string): Promise<void> {
   const text = message.trim()
   if (!text) throw new Error('Write a message.')
   const { item, row } = await findItem(key)
   const canInterrupt = interrupt && item.source === 'background' && item.state === 'working' && !!row?.id
   if (!item.can.reply && !canInterrupt) throw new Error(item.replyNote ?? 'This session cannot take a reply from here.')
+  if (asked && (!row?.sessionId || answerId(row.sessionId) !== asked)) throw new Error('Not sent: this session has moved on since you saw the question. Look at the latest message first.')
   if (item.runId) {
     continueRun(item.runId, text)
     return invalidate()
@@ -631,6 +635,8 @@ export async function listInbox(): Promise<InboxList> {
       return s ? [{ ...s, url, ref: url.replace(/^https:\/\/[^/]+\/(?:.+\/)?([^/]+)\/-\/merge_requests\/(\d+).*$/, '$1!$2') }] : []
     }),
   }))
+  // Have the answer buttons ready before you open a session that waits for you.
+  for (const i of items) if (i.needsYou && !i.ask?.questions && i.can.reply && i.key.startsWith('claude:') && Date.now() - Date.parse(i.updatedAt) < 24 * 3600_000) choicesOf(i.key.slice('claude:'.length))
   // Name domains for new sessions in the background; the list refreshes when it is done.
   sortPending(items.filter((i) => i.domainSource !== 'rule'), invalidate)
   // Write titles and status lines for new sessions and new turns, also in the background.

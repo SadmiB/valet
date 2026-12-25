@@ -1,6 +1,6 @@
 // What Claude is asking you right now, at the top of a session: the question with its options, the
 // plan, or the exact command it wants to run.
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Markdown } from './Markdown.tsx'
 
 interface Question {
@@ -28,6 +28,7 @@ export function AskCard({
   terminal,
   busy,
   onAnswer,
+  children,
 }: {
   ask: Ask
   canAnswer: boolean
@@ -38,6 +39,8 @@ export function AskCard({
   terminal: boolean
   busy: boolean
   onAnswer: (message: string) => void
+  /** Answer buttons for a decision. */
+  children?: ReactNode
 }) {
   const [picked, setPicked] = useState<Record<number, string[]>>({})
   const [copied, setCopied] = useState(false)
@@ -55,6 +58,7 @@ export function AskCard({
     <div className="card decide ask">
       <div className="card-label">{TITLE[a.kind]}</div>
       {a.kind === 'decision' && <Markdown text={a.text} />}
+      {children}
       {a.plan && <Markdown text={a.plan} />}
       {questions.map((q, n) => (
         <div key={n} className="ask-question">
