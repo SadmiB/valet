@@ -402,7 +402,7 @@ function AutoSettings({ auto, onData, onOpenRun, onShow, onClose }: { auto: Revi
           <li>Re-reviews: when the author pushes or replies in your threads, it checks whether your threads were addressed. It waits until nothing new came in for 10 minutes, then checks once.</li>
           <li>What is already waiting when you turn it on is left alone: use Review all for that.</li>
           <li>It looks every few minutes while valet runs, and at most 3 reviews run at once.</li>
-          <li>Read-only: it posts, approves and merges nothing on GitLab.</li>
+          <li>It never approves or merges: valet blocks that in every review session, so approving stays with you. It is also told to post nothing on GitLab.</li>
           <li>Turning it off stops new pickups. Reviews already started or queued go on.</li>
         </ul>
       </div>

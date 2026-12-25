@@ -46,6 +46,13 @@ const RUN_MODE = process.env.VALET_RUN_MODE === 'headless' ? 'headless' : 'backg
 const DATA_DIR = path.join(REPO_ROOT, 'data/runs')
 mkdirSync(DATA_DIR, { recursive: true })
 
+// Review sessions may never approve or merge: a hook refuses it before the call runs, so it does
+// not depend on Claude following its instructions.
+const GUARD = JSON.stringify({
+  hooks: { PreToolUse: [{ matcher: 'Bash|Write|Edit|NotebookEdit|mcp__.*', hooks: [{ type: 'command', command: `"${process.execPath}" "${path.join(REPO_ROOT, 'apps/server/src/reviewGuard.mjs')}"`, timeout: 10 }] }] },
+})
+const guardOf = (run: Run) => (run.input.origin === 'reviews' || run.input.kind === 'review' ? ['--settings', GUARD] : [])
+
 const PERMISSION_MODE = process.env.VALET_PERMISSION_MODE ?? 'auto'
 const MAX_EVENT_TEXT = 4000
 // Parallel Claude sessions; the rest wait in a queue. Each run is a full session, so this caps cost and load.
@@ -179,7 +186,7 @@ async function startBackground(run: Run): Promise<void> {
   const name = run.title.length > 140 ? `${run.title.slice(0, 137)}...` : run.title
   const choice = [...(run.input.model ? ['--model', run.input.model] : []), ...(run.input.effort ? ['--effort', run.input.effort] : [])]
   const prompt = run.prompt ?? ''
-  const base = ['--bg', '--name', name, ...choice, ...(run.system ? ['--append-system-prompt', run.system] : []), '--permission-mode', PERMISSION_MODE]
+  const base = ['--bg', '--name', name, ...choice, ...(run.system ? ['--append-system-prompt', run.system] : []), '--permission-mode', PERMISSION_MODE, ...guardOf(run)]
   try {
     let out = await untilExit([...base, prompt.startsWith('-') ? ` ${prompt}` : prompt], run.cwd, 60_000)
     if (/not trusted/i.test(out) && run.cwd !== WORKSPACE) {
@@ -322,7 +329,7 @@ function spawnClaude(run: Run, promptArgs: string[]) {
   const choice = [...(run.input.model ? ['--model', run.input.model] : []), ...(run.input.effort ? ['--effort', run.input.effort] : [])]
   const child = spawn(
     'claude',
-    [...promptArgs, ...choice, ...(run.system ? ['--append-system-prompt', run.system] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none'],
+    [...promptArgs, ...choice, ...(run.system ? ['--append-system-prompt', run.system] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', PERMISSION_MODE, '--permission-prompts', 'none', ...guardOf(run)],
     { cwd: run.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
   )
   procs.set(run.id, child)
