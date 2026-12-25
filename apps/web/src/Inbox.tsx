@@ -9,7 +9,7 @@ import { domainColor } from './colors.ts'
 import { type ReviewedMr, type ReviewsData } from './Reviews.tsx'
 import { type Ask, AskCard } from './Ask.tsx'
 import { ChoiceButtons, type Choices } from './Choices.tsx'
-import { MrIcons, type MrState } from './MrIcons.tsx'
+import { agreeFeedback, MrIcons, type MrState } from './MrIcons.tsx'
 import { Findings, PostPill, type Review, useFindings } from './Findings.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
@@ -559,12 +559,7 @@ function Detail({
                   title="Asks this session to work through the open review threads"
                   onClick={async () => {
                     const m = i.mrStates?.find((x) => x.url === l.href)
-                    const n = threadsOf(l.href)
-                    const ok = await confirmed({
-                      title: `Address ${n} open thread${n === 1 ? '' : 's'} on ${m?.ref}?`,
-                      text: `This session fixes what it agrees with, runs the tests, pushes to the MR's branch and replies in those threads in your name. Where it disagrees or is unsure, it asks you first. It resolves nothing and never merges.${m?.approved ? ' The MR is approved: a push can reset that.' : ''}`,
-                      action: 'Address feedback',
-                    })
+                    const ok = await agreeFeedback(m?.ref ?? l.label, threadsOf(l.href), !!m?.approved)
                     if (ok) act(`feedback:${l.href}`, '/api/inbox/feedback', { key: i.key, mr: l.href })
                   }}
                 >

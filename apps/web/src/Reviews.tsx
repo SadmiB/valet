@@ -8,7 +8,7 @@ import { Markdown } from './Markdown.tsx'
 
 type ReviewStatus = 'rereview' | 'pending' | 'waiting' | 'approved' | 'draft'
 
-interface Thread {
+export interface Thread {
   author: string
   mine: boolean
   resolved: boolean
@@ -74,7 +74,7 @@ interface AutoRun {
   gone: boolean
 }
 
-interface MrRun {
+export interface MrRun {
   id: string
   what: 'review' | 'threads' | 'approval'
   status: string
@@ -90,12 +90,12 @@ interface MrRun {
 type Mode = 'review' | 'threads' | 'auto' | 'approval'
 
 const WHAT: Record<MrRun['what'], string> = { review: 'Review', threads: 'Thread check', approval: 'Approval check' }
-const VERDICT: Record<Verdict, { label: string; tone: string }> = {
+export const VERDICT: Record<Verdict, { label: string; tone: string }> = {
   approve: { label: 'approve', tone: 'ok' },
   'approve-with-comments': { label: 'approve with comments', tone: 'ok' },
   'request-changes': { label: 'request changes', tone: 'warn' },
 }
-const isLive = (r?: { status: string }) => r?.status === 'running' || r?.status === 'queued'
+export const isLive = (r?: { status: string }) => r?.status === 'running' || r?.status === 'queued'
 
 /** Work going on right now on an MR, and how to open it. */
 interface Going {
@@ -123,7 +123,7 @@ const GROUPS: { status: ReviewStatus; label: string }[] = [
 ]
 const LABEL = Object.fromEntries(GROUPS.map((g) => [g.status, g.label])) as Record<ReviewStatus, string>
 
-function ago(iso: string | null) {
+export function ago(iso: string | null) {
   if (!iso) return ''
   const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
   if (m < 1) return 'just now'
@@ -547,7 +547,7 @@ function Row({ mr: m, going, selected, onSelect }: { mr: ReviewMr; going: Going 
 const RUNNING = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled'])
 
 // Why GitLab won't merge yet, in plain words (detailed_merge_status values).
-const BLOCKED: Record<string, string> = {
+export const BLOCKED: Record<string, string> = {
   not_approved: 'it still needs approvals',
   discussions_not_resolved: 'threads are still open',
   draft_status: 'it is a draft',
@@ -753,7 +753,7 @@ function Detail({
   )
 }
 
-function Fact({ label, value, tone }: { label: string; value: string; tone?: 'ok' | 'bad' | 'warn' }) {
+export function Fact({ label, value, tone }: { label: string; value: string; tone?: 'ok' | 'bad' | 'warn' }) {
   return (
     <div className="fact">
       <div className="meta">{label}</div>
@@ -762,7 +762,7 @@ function Fact({ label, value, tone }: { label: string; value: string; tone?: 'ok
   )
 }
 
-function ThreadCard({ t, me }: { t: Thread; me: string }) {
+export function ThreadCard({ t, me }: { t: Thread; me: string }) {
   const answered = t.replies > 0 && t.lastAuthor !== t.author
   return (
     <div className={`thread ${t.resolved ? 'resolved' : ''} ${t.mine ? 'mine' : ''}`}>

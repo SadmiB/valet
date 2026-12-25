@@ -697,3 +697,10 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 .auto-run .meta { font-size: var(--t13); color: var(--muted); }
 .auto-run .meta a { color: var(--accent); text-decoration: none; }
 .auto-run .meta a:hover { text-decoration: underline; }
+
+/* My MRs. */
+.mr-ref { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t12); color: var(--muted); cursor: pointer; }
+.mr-ref:hover { color: var(--accent); text-decoration: underline; }
+.reviewers { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: var(--t14); }
+.reviewers > div { display: flex; align-items: center; gap: 8px; }
+.detail-bar .meta a { color: var(--accent); }

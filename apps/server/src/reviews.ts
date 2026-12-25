@@ -74,7 +74,7 @@ export interface ReviewsData {
 }
 
 // One MR's fields: used by the list query and to re-read a single MR after an action.
-const MR_FIELDS = `
+export const MR_FIELDS = `
   iid title webUrl draft state createdAt updatedAt sourceBranch targetBranch conflicts detailedMergeStatus
   diffHeadSha mergeable autoMergeEnabled squashOnMerge forceRemoveSourceBranch
   userPermissions { canMerge canApprove }

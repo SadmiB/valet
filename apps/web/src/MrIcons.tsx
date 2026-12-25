@@ -1,6 +1,7 @@
 // Small icons that say how a merge request is doing: its state before the name, and what still
 // stands in the way after it. Every icon has a tooltip and a text for screen readers.
 import type { ReactNode } from 'react'
+import { confirmed } from './ui.tsx'
 
 export interface MrState {
   url: string
@@ -67,3 +68,11 @@ export function MrIcons({ mr: m, children }: { mr?: MrState; children: ReactNode
     </>
   )
 }
+
+/** Asks before a session answers review threads in your name. */
+export const agreeFeedback = (ref: string, n: number, approved: boolean) =>
+  confirmed({
+    title: `Address ${n} open thread${n === 1 ? '' : 's'} on ${ref}?`,
+    text: `The session that opened it fixes what it agrees with, runs the tests, pushes to the MR's branch and replies in those threads in your name. Where it disagrees or is unsure, it asks you first. It resolves nothing and never merges.${approved ? ' The MR is approved: a push can reset that.' : ''}`,
+    action: 'Address feedback',
+  })

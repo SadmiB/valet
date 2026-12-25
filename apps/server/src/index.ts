@@ -12,6 +12,7 @@ import { autoStatus, setAuto } from './autoReview.ts'
 import { cancelQueued, reviewsView, startReviews, type ReviewMode } from './reviewRuns.ts'
 import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
 import { listRepos } from './repos.ts'
+import { getMyMrs, refreshMyMrs } from './myMrs.ts'
 import { forgetApprovals } from './approvals.ts'
 import { addressFeedback, finish, draftMr, history, listInbox, remove, renameItem, reply, restore, selfReview, stop } from './inbox.ts'
 import { approve, merge, refresh, unapprove } from './reviews.ts'
@@ -174,6 +175,13 @@ app.post('/api/inbox/draft-mr', async (c) => {
 const reviewsPage = () => ({ ...reviewsView(), auto: autoStatus() })
 
 app.get('/api/reviews', (c) => c.json(reviewsPage()))
+
+// The MRs you wrote.
+app.get('/api/my-mrs', (c) => c.json(getMyMrs()))
+app.post('/api/my-mrs/refresh', async (c) => {
+  await refreshMyMrs()
+  return c.json(getMyMrs())
+})
 
 app.post('/api/reviews/refresh', async (c) => {
   await refresh()

@@ -134,9 +134,8 @@ export function autoRuns(limit = 30): AutoRun[] {
     })
 }
 
-/** The review list with valet's latest work on each MR. */
-export function reviewsView(): ReviewsView {
-  const data = getReviews()
+/** Adds valet's latest work on each MR. */
+export function withWork<T extends { ref: string; headSha: string; lastPushAt: string }>(items: T[]): (T & { valet?: MrRun })[] {
   const runs = listRuns().filter((r) => isReviewRun(r.input))
   const latest = new Map<string, { run: RunRow; sha?: string }>()
   // Newest first, so the first hit wins.
@@ -144,7 +143,7 @@ export function reviewsView(): ReviewsView {
     if (run.status === 'stopped') continue
     for (const m of mrsOf(run)) if (!latest.has(m.ref)) latest.set(m.ref, { run, sha: m.sha })
   }
-  const items = data.items.map((mr) => {
+  return items.map((mr) => {
     const hit = latest.get(mr.ref)
     if (!hit) return mr
     const v = live(hit.run) ? undefined : verdictsOf(hit.run).get(mr.ref)
@@ -153,7 +152,13 @@ export function reviewsView(): ReviewsView {
       valet: { id: hit.run.id, what: hit.run.input.check ?? 'review', status: hit.run.status, startedAt: hit.run.startedAt, auto: !!hit.run.input.auto, ...v, gone: !live(hit.run) && sessionGone(hit.run), stale: hit.sha ? hit.sha !== mr.headSha : mr.lastPushAt > hit.run.startedAt },
     }
   })
-  return { ...data, items, work: { running: runs.filter((r) => r.status === 'running').length, queued: runs.filter((r) => r.status === 'queued').length } }
+}
+
+/** The review list with valet's latest work on each MR. */
+export function reviewsView(): ReviewsView {
+  const data = getReviews()
+  const runs = listRuns().filter((r) => isReviewRun(r.input))
+  return { ...data, items: withWork(data.items), work: { running: runs.filter((r) => r.status === 'running').length, queued: runs.filter((r) => r.status === 'queued').length } }
 }
 
 // --- Starting -----------------------------------------------------------------------

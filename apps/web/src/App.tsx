@@ -7,6 +7,7 @@ import { ChatView } from './Chat.tsx'
 import { InboxView, useInbox } from './Inbox.tsx'
 import { ReviewsView, useReviews } from './Reviews.tsx'
 import { TodoView, useTodo } from './Todo.tsx'
+import { MyMrsView, useMyMrs } from './MyMrs.tsx'
 import { ThemeToggle } from './Theme.tsx'
 import { CopyOnSelect, Dialogs } from './ui.tsx'
 import { buildLinkContext, LinkCtx, Markdown } from './Markdown.tsx'
@@ -60,13 +61,14 @@ export function App() {
   const inbox = useInbox()
   const reviews = useReviews()
   const todo = useTodo()
+  const myMrs = useMyMrs()
   // Tickets you could pick up now: in progress or to do (not backlog).
   const todoCount = todo.data?.items.filter((i) => i.state.type === 'started' || i.state.type === 'unstarted').length ?? 0
   // These pages put their own list below the tabs; the others show the runs.
-  const ownList = selected === 'inbox' || selected === 'reviews' || selected === 'todo'
+  const ownList = selected === 'my-mrs' || selected === 'inbox' || selected === 'reviews' || selected === 'todo'
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   // MR and ticket refs in any rendered text resolve against every URL valet has seen.
-  const reviewUrls = useMemo(() => reviews.data?.items.map((m) => m.url) ?? [], [reviews.data])
+  const reviewUrls = useMemo(() => [...(myMrs.data?.items ?? []), ...(reviews.data?.items ?? [])].map((m) => m.url), [reviews.data, myMrs.data])
   const linkCtx = useMemo(
     () =>
       buildLinkContext(
@@ -87,7 +89,7 @@ export function App() {
   useEffect(() => {
     // The run page you were on may be gone.
     const id = landing.view
-    if (!id || ['inbox', 'todo', 'reviews'].includes(id)) return
+    if (!id || ['inbox', 'todo', 'reviews', 'my-mrs'].includes(id)) return
     api<RunSummary[]>('/api/runs').then((rs) => !rs.some((r) => r.id === id) && setSelected((now) => (now === id ? 'inbox' : now))).catch(() => {})
   }, [])
   const setupWarn = setup && needsSetup(setup)
@@ -114,6 +116,9 @@ export function App() {
         </button>
         <button className={`new ${selected === 'todo' ? 'on' : ''}`} onClick={() => setSelected('todo')}>
           My Todo{todoCount ? <span className="badge quiet">{todoCount}</span> : null}
+        </button>
+        <button className={`new ${selected === 'my-mrs' ? 'on' : ''}`} onClick={() => setSelected('my-mrs')}>
+          My MRs{myMrs.data?.needsYou ? <span className="badge">{myMrs.data.needsYou}</span> : null}
         </button>
         <button className={`new ${selected === 'reviews' ? 'on' : ''}`} onClick={() => setSelected('reviews')}>
           Review tasks{reviews.data?.needsYou ? <span className="badge">{reviews.data.needsYou}</span> : null}
@@ -146,6 +151,8 @@ export function App() {
           setup && <SetupView data={setup} onChange={loadSetup} />
         ) : selected === 'todo' ? (
           <TodoView data={todo.data} onData={todo.set} onOpenRun={setSelected} loginError={landing.error} />
+        ) : selected === 'my-mrs' ? (
+          <MyMrsView data={myMrs.data} sessions={inbox.data?.items ?? []} onData={myMrs.set} onOpenRun={setSelected} onOpenSession={openSession} />
         ) : selected === 'reviews' ? (
           <ReviewsView data={reviews.data} sessions={inbox.data?.items ?? []} onData={reviews.set} onOpenRun={setSelected} onOpenSession={openSession} />
         ) : selected === 'inbox' ? (
