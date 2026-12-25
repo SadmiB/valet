@@ -97,6 +97,43 @@ export function reviewedMrs(r: RunRow): ReviewedMr[] {
   return mrsOf(r).map((m) => ({ ...m, verdict: said?.get(m.ref)?.verdict }))
 }
 
+/** One review valet started by itself, for the list on the Auto review page. */
+export interface AutoRun {
+  id: string
+  ref: string
+  title: string
+  url: string
+  what: 'review' | 'threads' | 'approval'
+  status: string
+  startedAt: string
+  verdict?: Verdict
+  reason?: string
+  gone: boolean
+}
+
+/** What auto review started, newest first. Also MRs that have left your review list since, e.g. merged ones. */
+export function autoRuns(limit = 30): AutoRun[] {
+  const titles = new Map(getReviews().items.map((m) => [m.ref, m.title]))
+  return listRuns()
+    .filter((r) => isReviewRun(r.input) && r.input.auto)
+    .slice(0, limit)
+    .flatMap((r) => {
+      const said = live(r) ? undefined : verdictsOf(r)
+      return mrsOf(r).map((m) => ({
+        id: r.id,
+        ref: m.ref,
+        // The run's title is "Thread check repo!12: <title of the MR>".
+        title: titles.get(m.ref) ?? r.title.replace(/^[^:]*!\d+: /, ''),
+        url: `https://gitlab.com/${m.ref.replace('!', '/-/merge_requests/')}`,
+        what: r.input.check ?? 'review',
+        status: r.status,
+        startedAt: r.startedAt,
+        ...said?.get(m.ref),
+        gone: !live(r) && sessionGone(r),
+      }))
+    })
+}
+
 /** The review list with valet's latest work on each MR. */
 export function reviewsView(): ReviewsView {
   const data = getReviews()

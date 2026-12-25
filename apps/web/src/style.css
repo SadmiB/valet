@@ -685,3 +685,15 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 .choice-parts label { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; margin: 0; width: auto; font-size: var(--t14); color: var(--text); cursor: pointer; }
 .choice-parts input { width: auto; margin: 0; }
 .choices .meta { font-size: var(--t12); color: var(--muted); font-weight: 400; }
+
+/* What auto review did, on its page. */
+.auto-runs { display: flex; flex-direction: column; }
+.auto-run { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.auto-run-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auto-run-top > :first-child { min-width: 0; text-align: left; font-size: var(--t15); font-weight: 600; }
+.auto-run-top .pill { flex: none; }
+.auto-run .meta .link { font-size: inherit; }
+.auto-run .md { font-size: var(--t14); }
+.auto-run .meta { font-size: var(--t13); color: var(--muted); }
+.auto-run .meta a { color: var(--accent); text-decoration: none; }
+.auto-run .meta a:hover { text-decoration: underline; }

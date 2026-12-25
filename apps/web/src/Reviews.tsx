@@ -61,6 +61,19 @@ interface ReviewMr {
 
 type Verdict = 'approve' | 'approve-with-comments' | 'request-changes'
 
+interface AutoRun {
+  id: string
+  ref: string
+  title: string
+  url: string
+  what: MrRun['what']
+  status: string
+  startedAt: string
+  verdict?: Verdict
+  reason?: string
+  gone: boolean
+}
+
 interface MrRun {
   id: string
   what: 'review' | 'threads' | 'approval'
@@ -98,7 +111,7 @@ export interface ReviewsData {
   refreshing: boolean
   error: string | null
   work: { running: number; queued: number }
-  auto: { enabled: boolean; perDay: number; since: string | null; today: number; held: number; error: string | null }
+  auto: { enabled: boolean; perDay: number; since: string | null; today: number; held: number; error: string | null; runs: AutoRun[] }
 }
 
 const GROUPS: { status: ReviewStatus; label: string }[] = [
@@ -278,7 +291,7 @@ export function ReviewsView({
         </SideList>
         <div className="inbox-detail-pane">
           {settings && data ? (
-            <AutoSettings auto={data.auto} onData={onData} onClose={() => setSettings(false)} />
+            <AutoSettings auto={data.auto} onData={onData} onOpenRun={onOpenRun} onShow={(ref) => (data.items.some((m) => m.key === ref) ? () => (setSettings(false), setSelectedKey(ref)) : undefined)} onClose={() => setSettings(false)} />
           ) : bulk ? (
             <Bulk
               key={bulk}
@@ -300,7 +313,7 @@ export function ReviewsView({
 }
 
 /** Auto review: what it does, its daily limit, and one button to turn it on or off. */
-function AutoSettings({ auto, onData, onClose }: { auto: ReviewsData['auto']; onData: (d: ReviewsData) => void; onClose: () => void }) {
+function AutoSettings({ auto, onData, onOpenRun, onShow, onClose }: { auto: ReviewsData['auto']; onData: (d: ReviewsData) => void; onOpenRun: (id: string) => void; /** Opens the MR in the list, when it is still there. */ onShow: (ref: string) => (() => void) | undefined; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   async function change(body: { enabled?: boolean; perDay?: number }) {
@@ -340,6 +353,50 @@ function AutoSettings({ auto, onData, onClose }: { auto: ReviewsData['auto']; on
         {error && <div className="error small">{error}</div>}
       </div>
       <div className="detail-body">
+        <h4 className="thread-head">Reviewed by itself ({auto.runs.length})</h4>
+        {!auto.runs.length && <p className="muted small">Nothing yet. What it reviews is listed here with the verdict.</p>}
+        <div className="auto-runs">
+          {auto.runs.map((r) => {
+            const show = onShow(r.ref)
+            return (
+              <div key={`${r.id}${r.ref}`} className="auto-run">
+                <div className="auto-run-top">
+                  {show ? (
+                    <button className="link" title="Show it in the list" onClick={show}>
+                      {r.title}
+                    </button>
+                  ) : (
+                    <b>{r.title}</b>
+                  )}
+                  {isLive(r) ? (
+                    <span className="pill info">{r.status === 'queued' ? 'Queued' : 'In progress'}</span>
+                  ) : r.verdict ? (
+                    <span className={`pill ${VERDICT[r.verdict].tone}`}>{VERDICT[r.verdict].label}</span>
+                  ) : (
+                    <span className="pill">{r.status === 'done' ? 'No verdict' : r.status}</span>
+                  )}
+                </div>
+                {r.reason && <Markdown text={r.reason} />}
+                <div className="meta">
+                  {r.ref.split('/').pop()} · {WHAT[r.what]} · {ago(r.startedAt)} ·{' '}
+                  <a href={r.url} target="_blank" rel="noreferrer">
+                    Open MR ↗
+                  </a>
+                  {!r.gone && (
+                    <>
+                      {' · '}
+                      <button className="link" onClick={() => onOpenRun(r.id)}>
+                        Open the session
+                      </button>
+                    </>
+                  )}
+                  {!show && ' · no longer in your review list'}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+        <h4 className="thread-head">How it works</h4>
         <ul className="plain">
           <li>New MRs: each one that newly asks for your review gets one full review with the expert panel. Drafts count once they are ready.</li>
           <li>Re-reviews: when the author pushes or replies in your threads, it checks whether your threads were addressed. It waits until nothing new came in for 10 minutes, then checks once.</li>

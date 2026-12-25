@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { REPO_ROOT } from './settings.ts'
-import { reviewsView, startReviews } from './reviewRuns.ts'
+import { type AutoRun, autoRuns, reviewsView, startReviews } from './reviewRuns.ts'
 import { refresh } from './reviews.ts'
 
 const FILE = path.join(REPO_ROOT, 'data/auto-review.json')
@@ -32,6 +32,8 @@ export interface AutoStatus {
   /** New MRs held back by today's limit. */
   held: number
   error: string | null
+  /** What it reviewed, newest first. */
+  runs: AutoRun[]
 }
 
 let error: string | null = null
@@ -81,7 +83,7 @@ export function autoStatus(): AutoStatus {
   const s = load()
   const count = today(s)
   const held = s.enabled && count >= s.perDay ? fresh(s).filter((m) => !covered(m, reviewsView().me)).length : 0
-  return { enabled: s.enabled, perDay: s.perDay, since: s.since, today: count, held, error: s.enabled ? error : null }
+  return { enabled: s.enabled, perDay: s.perDay, since: s.since, today: count, held, error: s.enabled ? error : null, runs: autoRuns() }
 }
 
 export async function setAuto(change: { enabled?: boolean; perDay?: number }): Promise<void> {
