@@ -667,3 +667,7 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 .mr-icon.merged { color: #a78bfa; }
 :root[data-theme='light'] .mr-icon.merged { color: #6d43c9; }
 @media (prefers-color-scheme: light) { :root:not([data-theme='dark']) .mr-icon.merged { color: #6d43c9; } }
+.mr-chip button.feedback { color: var(--warn); }
+
+/* "Copied", next to the mouse after selecting text. */
+.copied { position: fixed; z-index: 60; padding: 4px 8px; background: var(--text); color: var(--bg); font-size: var(--t12); font-weight: 600; pointer-events: none; }

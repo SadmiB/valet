@@ -521,6 +521,11 @@ function Detail({
       />
     </span>
   )
+  // Open threads of an MR that can still change.
+  const threadsOf = (url: string) => {
+    const m = i.mrStates?.find((x) => x.url === url)
+    return m?.state === 'opened' ? m.threads : 0
+  }
   const bar = (
     <div className={`detail-bar ${isRun ? 'slim' : ''}`}>
       {!isRun && (
@@ -546,6 +551,25 @@ function Detail({
               <a href={l.href} target="_blank" rel="noreferrer">
                 <MrIcons mr={i.mrStates?.find((m) => m.url === l.href)}>{l.label}</MrIcons>
               </a>
+              {i.source === 'background' && i.can.reply && !!threadsOf(l.href) && (
+                <button
+                  className="feedback"
+                  disabled={!!busy}
+                  title="Asks this session to work through the open review threads"
+                  onClick={async () => {
+                    const m = i.mrStates?.find((x) => x.url === l.href)
+                    const n = threadsOf(l.href)
+                    const ok = await confirmed({
+                      title: `Address ${n} open thread${n === 1 ? '' : 's'} on ${m?.ref}?`,
+                      text: `This session fixes what it agrees with, runs the tests, pushes to the MR's branch and replies in those threads in your name. Where it disagrees or is unsure, it asks you first. It resolves nothing and never merges.${m?.approved ? ' The MR is approved: a push can reset that.' : ''}`,
+                      action: 'Address feedback',
+                    })
+                    if (ok) act(`feedback:${l.href}`, '/api/inbox/feedback', { key: i.key, mr: l.href })
+                  }}
+                >
+                  {busy === `feedback:${l.href}` ? 'Asking...' : 'Address feedback'}
+                </button>
+              )}
               {i.source === 'background' && i.can.reply && (
                 <button
                   disabled={!!busy}

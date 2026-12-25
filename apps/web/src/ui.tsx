@@ -136,3 +136,36 @@ export function keyTaken(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement
   return e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.closest?.('[role=combobox]') || !!document.querySelector('[role=alertdialog],[role=menu],[role=listbox]')
 }
+
+/** Text you select with the mouse is copied at once, like in a terminal. Not in text fields: there you select to replace. */
+export function CopyOnSelect() {
+  const [at, setAt] = useState<{ x: number; y: number; ok: boolean } | null>(null)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const up = (e: MouseEvent) => {
+      if (e.button !== 0 || (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]'))) return
+      // After the click is done: a plain click only then clears the old selection.
+      setTimeout(async () => {
+        const text = window.getSelection()?.toString() ?? ''
+        if (!text.trim() || document.activeElement?.matches('input, textarea')) return
+        const ok = await navigator.clipboard.writeText(text).then(
+          () => true,
+          () => false,
+        )
+        setAt({ x: Math.min(e.clientX + 12, window.innerWidth - 110), y: Math.max(e.clientY - 34, 8), ok })
+        clearTimeout(timer)
+        timer = setTimeout(() => setAt(null), 1200)
+      })
+    }
+    document.addEventListener('mouseup', up)
+    return () => {
+      document.removeEventListener('mouseup', up)
+      clearTimeout(timer)
+    }
+  }, [])
+  return at ? (
+    <div className="copied" role="status" style={{ left: at.x, top: at.y }}>
+      {at.ok ? 'Copied' : 'Could not copy'}
+    </div>
+  ) : null
+}

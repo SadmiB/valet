@@ -13,9 +13,9 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { type Ask, askLine, askOf } from './asks.ts'
-import { approvalsOf, type MrState } from './approvals.ts'
+import { approvalsOf, forgetApprovals, type MrState } from './approvals.ts'
 import { canDeliver, deliver, NotSent } from './deliver.ts'
-import { draftMrPrompt, type RunInput, selfReviewPrompt } from './prompts.ts'
+import { draftMrPrompt, feedbackPrompt, type RunInput, selfReviewPrompt } from './prompts.ts'
 import { type PostStatus, postStatus } from './findings.ts'
 import { isReviewRun, reviewedMrs, type ReviewedMr } from './reviewRuns.ts'
 import { continueRun, getRun, listRuns, stopRun, syncBackground } from './runs.ts'
@@ -387,6 +387,15 @@ export async function selfReview(key: string, mr: string): Promise<void> {
   const { item } = await findItem(key)
   if (!item.links.some((l) => l.href === mr)) throw new Error('This session did not open that MR.')
   await reply(key, selfReviewPrompt(mr))
+}
+
+/** Asks the session that opened this MR to work through its open review threads. */
+export async function addressFeedback(key: string, mr: string): Promise<void> {
+  const { item } = await findItem(key)
+  if (!item.links.some((l) => l.href === mr)) throw new Error('This session did not open that MR.')
+  await reply(key, feedbackPrompt(mr))
+  // The threads change while it works: do not show the old number for long.
+  forgetApprovals()
 }
 
 /**

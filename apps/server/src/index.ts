@@ -13,7 +13,7 @@ import { cancelQueued, reviewsView, startReviews, type ReviewMode } from './revi
 import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
 import { listRepos } from './repos.ts'
 import { forgetApprovals } from './approvals.ts'
-import { finish, draftMr, history, listInbox, remove, renameItem, reply, restore, selfReview, stop } from './inbox.ts'
+import { addressFeedback, finish, draftMr, history, listInbox, remove, renameItem, reply, restore, selfReview, stop } from './inbox.ts'
 import { approve, merge, refresh, unapprove } from './reviews.ts'
 import { renameDomain, resetAuto, setDomain } from './domains.ts'
 import { disconnectLinear, getTodo, refresh as refreshTodo, ticketDetail, ticketText, type Mode } from './linear.ts'
@@ -143,6 +143,16 @@ app.post('/api/inbox/stop', async (c) => {
   try {
     const { key } = (await c.req.json()) as { key?: string }
     await stop(key ?? '')
+    return c.json(await listInbox())
+  } catch (err) {
+    return fail(c, err)
+  }
+})
+
+app.post('/api/inbox/feedback', async (c) => {
+  try {
+    const { key, mr } = (await c.req.json()) as { key?: string; mr?: string }
+    await addressFeedback(key ?? '', mr ?? '')
     return c.json(await listInbox())
   } catch (err) {
     return fail(c, err)

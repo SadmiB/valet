@@ -24,7 +24,8 @@ const known = new Map<string, { at: number; value?: MrState }>()
 // An open MR can change any time; a merged or closed one hardly does.
 const OPEN_MS = 2 * 60_000
 const DONE_MS = 60 * 60_000
-const PER_REQUEST = 20
+// GitLab limits how much one query may ask: 250 points, and an MR costs about 16.
+const PER_REQUEST = 10
 let busy = false
 
 const keyOf = (url: string) => LINK.exec(url)?.[0]
