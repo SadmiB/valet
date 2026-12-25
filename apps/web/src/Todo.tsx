@@ -68,7 +68,7 @@ interface TicketDetail {
 
 const MODES: { mode: Mode; label: string; what: string }[] = [
   { mode: 'ship', label: 'Ship', what: 'Plan, implement, review and test, then open a draft MR and comment on the ticket. Nothing is merged.' },
-  { mode: 'plan', label: 'Plan first', what: 'Same work up to local tests, then stop: no push, no MR, no Linear comment. Run it for real from the inbox when the plan looks right.' },
+  { mode: 'plan', label: 'Plan first', what: 'Same work up to local tests, then stop: no push, no MR, no Linear comment. When it looks right, open the draft MR from the inbox.' },
   { mode: 'investigate', label: 'Investigate', what: 'Read-only: Claude reads the ticket and the code and reports options, a plan and open questions.' },
 ]
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku']

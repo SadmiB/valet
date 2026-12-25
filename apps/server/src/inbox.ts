@@ -14,14 +14,14 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { type Ask, askLine, askOf } from './asks.ts'
 import { canDeliver, deliver, NotSent } from './deliver.ts'
-import { selfReviewPrompt } from './prompts.ts'
+import { draftMrPrompt, type RunInput, selfReviewPrompt } from './prompts.ts'
 import { type PostStatus, postStatus } from './findings.ts'
 import { isReviewRun, reviewedMrs, type ReviewedMr } from './reviewRuns.ts'
-import { continueRun, getRun, listRuns, startRun, stopRun, syncBackground } from './runs.ts'
+import { continueRun, getRun, listRuns, stopRun, syncBackground } from './runs.ts'
 import { REPO_ROOT } from './settings.ts'
 import { allDomains, domainOf, lastError, sorting, sortPending } from './domains.ts'
 import { conversation } from './transcript.ts'
-import { type WorkflowRun, workflowRuns } from './workflows.ts'
+import { lastResult, type WorkflowRun, workflowRuns } from './workflows.ts'
 import { plain, setTitle, textOf, titleError, writePending } from './titles.ts'
 import { untilExit } from './cli.ts'
 
@@ -77,7 +77,9 @@ export interface InboxItem {
   /** What Claude is asking you right now. */
   ask?: Ask
   /** What valet can do to this session from the card. */
-  can: { reply: boolean; stop: boolean; forReal: boolean }
+  can: { reply: boolean; stop: boolean }
+  /** The branch a finished dry run left, while there is no MR for it yet. */
+  draftBranch?: string
   /** Why reply is off, when it is. */
   replyNote?: string
 }
@@ -190,7 +192,7 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
       sig: ask ? `ask|${ask.kind}|${ask.text}` : busy ? 'busy' : `idle@${since}`,
       needsYou: false,
       open: `claude --resume ${row.sessionId}`,
-      can: { reply: false, stop: false, forReal: false },
+      can: { reply: false, stop: false },
       replyNote: 'This session is open in a terminal: answer it there.',
     }
   }
@@ -231,7 +233,7 @@ function claudeItem(row: AgentRow): InboxItem | undefined {
 // A loaded session takes a message as it is, also while it works. Without tmux, replying restarts
 // the session with your message, so it is only offered when nothing is in flight.
 function backgroundCan(row: AgentRow, job: Record<string, any>, state: InboxState): Pick<InboxItem, 'can' | 'replyNote'> {
-  if (canDeliver && row.id && row.pid && row.status !== 'waiting') return { can: { reply: true, stop: true, forReal: false } }
+  if (canDeliver && row.id && row.pid && row.status !== 'waiting') return { can: { reply: true, stop: true } }
   const inFlight = Number(job.inFlight?.tasks ?? 0) + Number(job.inFlight?.queued ?? 0)
   const replyNote = !row.id
     ? 'No background id for this session.'
@@ -240,7 +242,7 @@ function backgroundCan(row: AgentRow, job: Record<string, any>, state: InboxStat
       : inFlight > 0
         ? `It finished, but still runs ${inFlight} background task${inFlight > 1 ? 's' : ''} (${(job.inFlight?.kinds ?? []).join(', ') || 'e.g. a server or a monitor'}). Replying restarts the session, which would stop them, so reply is off until they end.`
         : undefined
-  return { can: { reply: !replyNote, stop: !!row.id && !!row.pid, forReal: false }, replyNote }
+  return { can: { reply: !replyNote, stop: !!row.id && !!row.pid }, replyNote }
 }
 
 // --- valet runs --------------------------------------------------------------
@@ -267,9 +269,8 @@ function valetItems(): InboxItem[] {
         can: {
           reply: !live && !!r.sessionId,
           stop: live,
-          // A finished dry run can be repeated for real.
-          forReal: state === 'done' && r.input.kind === 'ship' && r.input.dryRun === true,
         },
+        draftBranch: state === 'done' ? dryRunOf(r, r.sessionId)?.branch : undefined,
         replyNote: live ? 'It is working: reply when it stops.' : undefined,
       }
     })
@@ -465,15 +466,22 @@ export async function stop(key: string): Promise<void> {
   invalidate()
 }
 
-/** Repeat a finished dry run for real: same ticket and repo, opens the draft MR/PR. Returns the new run id. */
-export async function forReal(key: string): Promise<string> {
-  const { item } = await findItem(key)
-  const runId = item.runId ?? item.fromRun
-  const old = runId ? getRun(runId) : undefined
-  if (!old || !item.can.forReal) throw new Error('Only a finished dry run can be repeated for real.')
-  const started = startRun({ ...old.input, dryRun: false })
-  invalidate()
-  return started.id
+type DryRun = { branch: string; worktree: string }
+
+/** What a dry run of ship-ticket left behind, or undefined when it stopped before writing code. */
+function dryRunOf(run: { input: RunInput }, sessionId: string | undefined): DryRun | undefined {
+  if (run.input.kind !== 'ship' || !run.input.dryRun || !sessionId) return undefined
+  const r = lastResult(sessionId, 'ship-ticket')
+  return r?.shipped === false && r.branch && r.worktree && existsSync(r.worktree) ? { branch: String(r.branch), worktree: String(r.worktree) } : undefined
+}
+
+/** Asks the session of a finished dry run to push its branch and open the draft MR. */
+export async function draftMr(key: string): Promise<void> {
+  const { item, row } = await findItem(key)
+  const run = getRun(item.runId ?? item.fromRun ?? '')
+  const left = run && item.draftBranch ? dryRunOf(run, row?.sessionId ?? run.sessionId) : undefined
+  if (!run || !left) throw new Error('This session has no finished dry run without an MR.')
+  await reply(key, draftMrPrompt(run.input.ticket ?? 'this ticket', left.branch, left.worktree))
 }
 
 // --- Projects ----------------------------------------------------------------
@@ -571,8 +579,8 @@ export async function listInbox(): Promise<InboxList> {
         const item = claudeItem(r)
         const origin = r.sessionId ? bgRuns.get(r.sessionId) : undefined
         if (!item || !origin) return item
-        const dryRunDone = item.state === 'done' && origin.input.kind === 'ship' && origin.input.dryRun === true
-        return { ...item, fromRun: origin.id, can: { ...item.can, forReal: dryRunDone } }
+        const hasMr = item.links.some((l) => /\/(merge_requests|pull)\/\d+/.test(l.href))
+        return { ...item, fromRun: origin.id, draftBranch: item.state === 'done' && !hasMr ? dryRunOf(origin, r.sessionId)?.branch : undefined }
       })
       .filter((x): x is InboxItem => !!x)
     cache = { at: Date.now(), items: [...claude, ...valet].map((i) => ({ ...i, project: projectOf(i) })) }

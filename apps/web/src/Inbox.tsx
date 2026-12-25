@@ -29,7 +29,9 @@ export interface InboxItem {
   needsYou: boolean
   open?: string
   runId?: string
-  can: { reply: boolean; stop: boolean; forReal: boolean }
+  can: { reply: boolean; stop: boolean }
+  /** The branch a finished dry run left, while there is no MR for it yet. */
+  draftBranch?: string
   replyNote?: string
   project?: string
   domain?: string
@@ -558,17 +560,17 @@ function Detail({
             </a>
           ),
         )}
-        {i.can.forReal && (
+        {i.draftBranch && i.can.reply && (
           <button
             className="ghost primary"
             disabled={!!busy}
-            onClick={async () => {
-              if (!(await confirmed({ title: 'Run it for real?', text: `"${i.title}" pushes a branch, opens a draft MR or PR and updates the ticket. It never merges.`, action: 'Run for real' }))) return
-              const res = await act('real', '/api/inbox/for-real', { key: i.key })
-              if (res?.id) onOpenRun(res.id)
-            }}
+            title="Asks this session to push the code it already has and open a draft MR"
+            onClick={async () =>
+              (await confirmed({ title: 'Open the draft MR?', text: `This session pushes ${i.draftBranch}, opens a draft MR and comments on the ticket with the link. Nothing is merged or marked ready.`, action: 'Open draft MR' })) &&
+              act('draft', '/api/inbox/draft-mr', { key: i.key })
+            }
           >
-            {busy === 'real' ? 'Starting...' : 'Run for real'}
+            {busy === 'draft' ? 'Asking...' : 'Open draft MR'}
           </button>
         )}
         {i.can.stop && i.source !== 'valet' && (

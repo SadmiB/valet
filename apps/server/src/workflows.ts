@@ -240,3 +240,28 @@ export function workflowRuns(sessionId: string, limit = 10): WorkflowRun[] {
   }
   return [...runs.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, limit)
 }
+
+const results = new Map<string, { mtime: number; value: Record<string, any> | undefined }>()
+
+/** What the session's newest finished run of this workflow returned. */
+export function lastResult(sessionId: string, name: string): Record<string, any> | undefined {
+  const dir = findFile(sessionId)?.replace(/\.jsonl$/, '/workflows')
+  if (!dir || !existsSync(dir)) return undefined
+  const key = `${dir}:${name}`
+  const mtime = statSync(dir).mtimeMs
+  const hit = results.get(key)
+  if (hit?.mtime === mtime) return hit.value
+  const newest = readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => readJson(path.join(dir, f)))
+    .filter((d) => d?.workflowName === name && d.status === 'completed')
+    .sort((a, b) => (Number(b.startTime) || 0) - (Number(a.startTime) || 0))[0]
+  let value = newest?.result
+  try {
+    if (typeof value === 'string') value = JSON.parse(value)
+  } catch {
+    value = undefined
+  }
+  results.set(key, { mtime, value: value && typeof value === 'object' ? value : undefined })
+  return results.get(key)!.value
+}

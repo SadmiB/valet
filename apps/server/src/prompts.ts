@@ -91,6 +91,19 @@ export function selfReviewPrompt(mr: string): string {
   ].join('\n')
 }
 
+/** After a dry run: ship the code that is already there, from the session that wrote it. */
+export function draftMrPrompt(ticket: string, branch: string, worktree: string): string {
+  return [
+    `Open the draft merge request for ${ticket} now, with the code you already have: branch ${branch} in ${worktree}. Do not run ship-ticket again and do not redo the work.`,
+    '1. Look first whether an MR or PR for this branch or ticket exists already. If so, open no second one: give me its link and stop.',
+    '2. Check that everything we agreed on in this session is committed on the branch. If the code changed since the last test run, run the scoped tests again; if they fail, stop and tell me.',
+    '3. Push the branch. Let the hooks run, never use --no-verify.',
+    '4. Open it as a DRAFT against the default branch. Say what and why, what was tested, what was not exercised, which findings are still open, and link the ticket.',
+    '5. Add a comment with the link on the ticket. Leave its status as it is.',
+    'Never merge it and never mark it ready. End with the link and what is still open.',
+  ].join('\n')
+}
+
 const FIND_REPO = `First find the repo this task is about: look for local git clones under ${WORKSPACE} (up to 3 levels deep; folders named "<repo>.<branch>" are worktrees, prefer the main clone) and pick the one the task names or clearly concerns. Say which repo you picked and why. If the task does not make the repo clear, stop and list the likely candidates instead of guessing.`
 
 // A chat gets your message untouched; what valet offers goes in the system prompt instead.
