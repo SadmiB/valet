@@ -114,7 +114,7 @@ interface GqlNote {
 async function graphql(after: string | null): Promise<any> {
   const args = ['api', 'graphql', '-f', `query=${QUERY}`]
   if (after) args.push('-f', `after=${after}`)
-  const { stdout } = await run('glab', args, { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })
+  const { stdout } = await run('glab', args, { timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 })
   const res = JSON.parse(stdout)
   if (res.errors?.length) throw new Error(res.errors.map((e: any) => e.message).join('; '))
   return res.data.currentUser
@@ -297,7 +297,7 @@ async function rest(method: string, mr: ReviewMr, path: string, fields: Record<s
   const args = ['api', '-X', method, `projects/${encodeURIComponent(mr.project)}/merge_requests/${mr.ref.split('!').pop()}/${path}`]
   for (const [k, v] of Object.entries(fields)) args.push('-f', `${k}=${v}`)
   try {
-    await run('glab', args, { timeout: 60_000 })
+    await run('glab', args, { timeout: 60_000, killSignal: 'SIGKILL' })
   } catch (err) {
     const e = err as Error & { stderr?: string; stdout?: string }
     const raw = `${e.stdout ?? ''} ${e.stderr ?? ''}`.trim() || e.message
@@ -309,7 +309,7 @@ async function rest(method: string, mr: ReviewMr, path: string, fields: Record<s
 /** Re-reads one MR after an action. A merged or closed MR leaves the list. */
 async function reload(mr: ReviewMr): Promise<void> {
   const [path, iid] = [mr.project, mr.ref.split('!').pop()!]
-  const { stdout } = await run('glab', ['api', 'graphql', '-f', `query=${ONE_QUERY}`, '-f', `path=${path}`, '-f', `iid=${iid}`], { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+  const { stdout } = await run('glab', ['api', 'graphql', '-f', `query=${ONE_QUERY}`, '-f', `path=${path}`, '-f', `iid=${iid}`], { timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })
   const node = JSON.parse(stdout).data?.project?.mergeRequest
   const at = state.items.findIndex((i) => i.key === mr.key)
   if (at < 0) return

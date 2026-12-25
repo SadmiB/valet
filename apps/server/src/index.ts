@@ -12,6 +12,7 @@ import { autoStatus, setAuto } from './autoReview.ts'
 import { cancelQueued, reviewsView, startReviews, type ReviewMode } from './reviewRuns.ts'
 import { bus, continueRun, getRun, listRuns, startRun, stopRun, type RunEvent } from './runs.ts'
 import { listRepos } from './repos.ts'
+import { forgetApprovals } from './approvals.ts'
 import { finish, draftMr, history, listInbox, remove, renameItem, reply, restore, selfReview, stop } from './inbox.ts'
 import { approve, merge, refresh, unapprove } from './reviews.ts'
 import { renameDomain, resetAuto, setDomain } from './domains.ts'
@@ -270,6 +271,7 @@ app.post('/api/reviews/:action{approve|unapprove|merge}', async (c) => {
     if (sha !== undefined && !/^[0-9a-f]{40}$/.test(sha)) return c.json({ error: 'sha is not a commit id' }, 400)
     const action = c.req.param('action')
     const done = action === 'approve' ? await approve(key, sha) : action === 'unapprove' ? await unapprove(key) : await merge(key, sha)
+    forgetApprovals()
     return c.json({ ...reviewsPage(), done: done ?? action })
   } catch (err) {
     return fail(c, err)

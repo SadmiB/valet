@@ -8,6 +8,7 @@ import { type WorkflowRun, WorkflowProgress } from './Workflow.tsx'
 import { domainColor } from './colors.ts'
 import { type ReviewedMr, type ReviewsData } from './Reviews.tsx'
 import { type Ask, AskCard } from './Ask.tsx'
+import { MrIcons, type MrState } from './MrIcons.tsx'
 import { Findings, PostPill, type Review, useFindings } from './Findings.tsx'
 
 export type InboxState = 'blocked' | 'failed' | 'done' | 'idle' | 'working' | 'queued'
@@ -24,6 +25,8 @@ export interface InboxItem {
   intent?: string
   cwd: string
   links: { label: string; href: string }[]
+  /** Its MRs on GitLab, as far as known. */
+  mrStates?: MrState[]
   updatedAt: string
   sig: string
   needsYou: boolean
@@ -420,6 +423,7 @@ function Row({ item: i, selected, tag, tagColor, onSelect }: { item: InboxItem; 
         <span className="inbox-row-state">
           <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
           <PostPill status={i.review} />
+          <Approved mrs={i.mrStates} />
         </span>
         <span className="meta">
           {tag ? (
@@ -436,6 +440,19 @@ function Row({ item: i, selected, tag, tagColor, onSelect }: { item: InboxItem; 
       <div className="title">{i.title}</div>
       {(i.summary ?? i.detail) && <div className="inbox-row-detail">{i.summary ?? i.detail}</div>}
     </button>
+  )
+}
+
+/** A check mark when the session's MR is approved on GitLab; with several, how many are. Closed ones do not count. */
+function Approved({ mrs }: { mrs: InboxItem['mrStates'] }) {
+  const all = (mrs ?? []).filter((m) => m.state !== 'closed')
+  const yes = all.filter((m) => m.approved)
+  if (!yes.length) return null
+  const lines = all.map((m) => `${m.ref}: ${m.approved ? `approved by ${m.by.map((u) => `@${u}`).join(', ')}` : 'not approved'}${m.state === 'merged' ? ', merged' : ''}`)
+  return (
+    <span className="approved" title={lines.join('\n')}>
+      ✓ {yes.length < all.length ? `${yes.length} of ${all.length} approved` : 'Approved'}
+    </span>
   )
 }
 
@@ -511,6 +528,7 @@ function Detail({
           <div className="detail-title">
             <span className={`state ${i.state}`}>{STATE_LABEL[i.state]}</span>
             <PostPill status={i.review} />
+            <Approved mrs={i.mrStates} />
             <h3 title={i.rawTitle && i.rawTitle !== i.title ? `Claude calls it: ${i.rawTitle}` : undefined}>{i.title}</h3>
           </div>
           <div className="meta">
@@ -526,7 +544,7 @@ function Detail({
             // An MR this session opened: open it, or review it with the review-mr workflow.
             <span key={l.href} className="mr-chip">
               <a href={l.href} target="_blank" rel="noreferrer">
-                {l.label}
+                <MrIcons mr={i.mrStates?.find((m) => m.url === l.href)}>{l.label}</MrIcons>
               </a>
               {i.source === 'background' && i.can.reply && (
                 <button

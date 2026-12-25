@@ -13,6 +13,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { type Ask, askLine, askOf } from './asks.ts'
+import { approvalsOf, type MrState } from './approvals.ts'
 import { canDeliver, deliver, NotSent } from './deliver.ts'
 import { draftMrPrompt, type RunInput, selfReviewPrompt } from './prompts.ts'
 import { type PostStatus, postStatus } from './findings.ts'
@@ -44,6 +45,8 @@ export interface InboxItem {
   intent?: string
   cwd: string
   links: { label: string; href: string }[]
+  /** Its MRs on GitLab, the ones it opened and the ones it reviewed, as far as known. */
+  mrStates?: (MrState & { url: string; ref: string })[]
   updatedAt: string
   /** Changes when the session has something new to say; a dismissal is tied to it. */
   sig: string
@@ -586,7 +589,8 @@ export async function listInbox(): Promise<InboxList> {
     cache = { at: Date.now(), items: [...claude, ...valet].map((i) => ({ ...i, project: projectOf(i) })) }
   }
   const dismissed = readDismissed()
-  const items = cache.items
+  const urlsOf = (i: InboxItem) => [...new Set([...i.links.map((l) => l.href), ...(i.mrs ?? []).map((m) => `https://gitlab.com/${m.ref.replace('!', '/-/merge_requests/')}`)])].filter((u) => /\/merge_requests\/\d+/.test(u))
+  const listed = cache.items
     .map((i) => {
       const from = getRun(i.runId ?? i.fromRun ?? '')
       const isReview = !!from && isReviewRun(from.input)
@@ -610,6 +614,14 @@ export async function listInbox(): Promise<InboxList> {
     })
     // Working sessions on top, then what needs you, then the rest; newest first inside each.
     .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || Number(b.needsYou) - Number(a.needsYou) || RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt))
+  const approvals = approvalsOf(listed.flatMap(urlsOf))
+  const items = listed.map((i) => ({
+    ...i,
+    mrStates: urlsOf(i).flatMap((url) => {
+      const s = approvals.get(url)
+      return s ? [{ ...s, url, ref: url.replace(/^https:\/\/[^/]+\/(?:.+\/)?([^/]+)\/-\/merge_requests\/(\d+).*$/, '$1!$2') }] : []
+    }),
+  }))
   // Name domains for new sessions in the background; the list refreshes when it is done.
   sortPending(items.filter((i) => i.domainSource !== 'rule'), invalidate)
   // Write titles and status lines for new sessions and new turns, also in the background.

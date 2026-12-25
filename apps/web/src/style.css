@@ -651,3 +651,19 @@ input:not([type]), .start-row input { min-height: 32px; padding: 4px 12px; }
 .note.answer > p:first-child > strong:first-child { color: inherit; }
 .note-label { color: var(--n); }
 .md + .md { margin-top: 0.6em; }
+
+/* The MR of an inbox session is approved. */
+.approved { color: var(--ok); font-size: var(--t12); font-weight: 600; white-space: nowrap; }
+
+/* How an MR is doing, on its button (MrIcons.tsx). */
+.mr-chip > a { display: inline-flex; align-items: center; gap: 6px; }
+.mr-icon { display: inline-flex; align-items: center; gap: 2px; font-size: var(--t12); font-weight: 600; color: var(--muted); }
+.mr-icon svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.mr-icon.ok { color: var(--ok); }
+.mr-icon.ok svg { stroke-width: 2.2; }
+.mr-icon.warn { color: var(--warn); }
+.mr-icon.bad { color: var(--bad); }
+.mr-icon.info { color: var(--accent); }
+.mr-icon.merged { color: #a78bfa; }
+:root[data-theme='light'] .mr-icon.merged { color: #6d43c9; }
+@media (prefers-color-scheme: light) { :root:not([data-theme='dark']) .mr-icon.merged { color: #6d43c9; } }

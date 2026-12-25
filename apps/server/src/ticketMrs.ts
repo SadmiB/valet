@@ -36,7 +36,7 @@ export async function refreshMine(): Promise<void> {
   const started = new Date(Date.now() - 60_000).toISOString()
   const page = async (n: number): Promise<any[]> => {
     const q = `merge_requests?scope=created_by_me&state=all&order_by=updated_at&per_page=100&page=${n}${since ? `&updated_after=${encodeURIComponent(since)}` : ''}`
-    return JSON.parse((await run('glab', ['api', q], { timeout: 45_000, maxBuffer: 64 * 1024 * 1024 })).stdout)
+    return JSON.parse((await run('glab', ['api', q], { timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 })).stdout)
   }
   const rows = (await Promise.all(Array.from({ length: since ? 1 : PAGES }, (_, n) => page(n + 1)))).flat()
   for (const m of rows) {
@@ -60,7 +60,7 @@ export async function refreshLinked(texts: string[]): Promise<void> {
     for (let url = todo.shift(); url; url = todo.shift()) {
       const [, project, iid] = [...url.matchAll(LINK)][0]
       try {
-        const m = JSON.parse((await run('glab', ['api', `projects/${encodeURIComponent(project)}/merge_requests/${iid}`], { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 })).stdout)
+        const m = JSON.parse((await run('glab', ['api', `projects/${encodeURIComponent(project)}/merge_requests/${iid}`], { timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })).stdout)
         others.set(url, { at: Date.now(), mr: { ref: refOf(url), title: m.title ?? '', url, status: statusOf(m) } })
       } catch {
         // No access or gone: the link itself still helps.

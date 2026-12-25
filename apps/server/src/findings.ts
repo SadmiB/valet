@@ -194,9 +194,9 @@ interface Version {
 
 async function glab(args: string[], body?: unknown): Promise<any> {
   try {
-    if (body === undefined) return JSON.parse((await run('glab', ['api', ...args], { timeout: 45_000, maxBuffer: 64 * 1024 * 1024 })).stdout)
+    if (body === undefined) return JSON.parse((await run('glab', ['api', ...args], { timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 })).stdout)
     return await new Promise((resolve, reject) => {
-      const child = spawn('glab', ['api', ...args, '-H', 'Content-Type: application/json', '--input', '-'], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 45_000 })
+      const child = spawn('glab', ['api', ...args, '-H', 'Content-Type: application/json', '--input', '-'], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 45_000, killSignal: 'SIGKILL' })
       let out = ''
       let err = ''
       child.stdout.on('data', (d) => (out += d))
